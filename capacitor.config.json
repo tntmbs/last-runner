@@ -1,0 +1,7 @@
+{
+  "appId": "io.github.tntmbs.lastrunner",
+  "appName": "Last Runner",
+  "webDir": "dist",
+  "android": { "useLegacyBridge": true, "backgroundColor": "#0b0c0a" },
+  "plugins": { "CapacitorHttp": { "enabled": true } }
+}
