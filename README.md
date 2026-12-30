@@ -21,7 +21,7 @@ npm run dev            # http://localhost:5199
 
 ## Build the Android app
 
-Needs Android Studio's SDK (API 37) and Java 21 or newer. Create `android/keystore.properties` with `storeFile`, `storePassword`,
+Needs Android Studio's SDK (API 37) and Java 21. Create `android/keystore.properties` with `storeFile`, `storePassword`,
 `keyAlias` and `keyPassword`, then:
 
 ```
