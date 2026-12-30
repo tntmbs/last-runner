@@ -59,7 +59,20 @@ try {
   const code = (await host.page.locator('.invite .code').textContent()).trim(); assert.match(code, /^[A-Z0-9]{5}$/); step(`game ${code}`)
 
   await Promise.all(friends.map(async (p, i) => {
-    if (i === 0) { await p.page.goto(site, { timeout: 90000 }); await signUp(p); await p.page.getByLabel('Join with a code').fill(code.toLowerCase()); await p.page.getByRole('button', { name: 'Join', exact: true }).click() }
+    if (i === 0) { await p.page.goto(site, { timeout: 90000 }); await signUp(p); 
+      if (!circle) { // scan the QR code from the host's screen, after a refused permission
+        const qr = await host.page.getByAltText(/^QR code/).getAttribute('src')
+        await p.page.evaluate(async (qr) => {
+          const c = document.createElement('canvas'); c.width = 1280; c.height = 720; const g = c.getContext('2d'), img = new Image(); img.src = qr; await img.decode()
+          window.__show = false; const draw = () => { g.fillStyle = '#555'; g.fillRect(0, 0, 1280, 720); if (window.__show) { g.save(); g.translate(640, 360); g.rotate(0.2); g.drawImage(img, -130, -130, 260, 260); g.restore() } }; draw(); setInterval(draw, 60)
+          navigator.mediaDevices.getUserMedia = async () => { if (!window.__asked) { window.__asked = true; throw new DOMException('no', 'NotAllowedError') } return (window.__cam = c.captureStream(15)) }
+        }, qr)
+        await p.page.getByRole('button', { name: 'Scan QR code' }).waitFor(); await p.shot('3-home')
+        await p.page.getByRole('button', { name: 'Scan QR code' }).click(); await p.page.getByText('The camera is blocked').waitFor(); await p.page.getByRole('button', { name: 'Try again' }).click()
+        await p.page.getByText('Starting the camera').waitFor({ state: 'hidden' }); await p.page.evaluate(() => { window.__show = true }); await p.page.waitForTimeout(60); await p.shot('3-scan')
+        await p.page.getByText('Waiting for the host to start').waitFor(); assert.ok(await p.page.evaluate(() => window.__cam.getTracks().every((t) => t.readyState === 'ended')), 'camera is off'); step('joined by scanning'); return
+      }
+      await p.page.getByLabel('Join with a code').fill(code.toLowerCase()); await p.page.getByRole('button', { name: 'Join', exact: true }).click() }
     else { await p.page.goto(`${site}#/join/${code}`, { timeout: 90000 }); await signUp(p) }
     await p.page.getByText('Waiting for the host to start').waitFor()
   }))

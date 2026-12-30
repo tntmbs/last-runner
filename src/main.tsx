@@ -12,6 +12,7 @@ import { follow, onReturn, type Fix } from './geo'
 import { Lobby } from './Lobby'
 import { Play } from './Play'
 import { Results } from './Results'
+import { Scan } from './Scan'
 import { Setup } from './Setup'
 import { Problem, useAction } from './ui'
 import { Update } from './Update'
@@ -53,7 +54,7 @@ function Join({ code }: { code: string }) {
 
 const state = { lobby: 'Waiting to start', headstart: 'Starting', active: 'Being played', ended: 'Finished' }
 function Home({ nickname }: { nickname: string }) {
-  const [code, setCode] = useState(''), [games, setGames] = useState<GameSummary[]>()
+  const [code, setCode] = useState(''), [games, setGames] = useState<GameSummary[]>(), [scanning, setScanning] = useState(false)
   const { busy, error, run } = useAction()
   useEffect(() => { void run(async () => setGames(await call<GameSummary[]>('my_games'))) }, [])
   return <main class="page home">
@@ -64,6 +65,8 @@ function Home({ nickname }: { nickname: string }) {
       <label>Join with a code<input class="code" maxLength={5} autocapitalize="characters" autocomplete="off" spellcheck={false} placeholder="ABCDE" value={code} onInput={(e) => setCode(e.currentTarget.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))} /></label>
       <button class="plain" disabled={code.length < 5}>Join</button>
     </form>
+    <button class="plain scan" onClick={() => setScanning(true)}>Scan QR code</button>
+    {scanning && <Scan onCode={(c) => go(`join/${c}`)} onClose={() => setScanning(false)} />}
     <Problem>{error}</Problem>
     {!!games?.length && <section class="group"><h2>Your games</h2><ul class="games">{games.map((g) => <li key={g.id}><a href={`#/game/${g.id}`}><b>{g.name}</b><span>{g.status === 'ended' && g.won ? 'You won' : state[g.status]}, {g.players} {g.players === 1 ? 'player' : 'players'}</span></a></li>)}</ul></section>}
     {games && !games.length && !busy && <ol class="how"><li><b>Pick a zone</b>Choose where you play, how big it is and how fast it shrinks.</li><li><b>Invite friends</b>Send the link or let them scan the code.</li><li><b>Run or hunt</b>Runners are pinged every few minutes. Get caught and you become a hunter.</li></ol>}
