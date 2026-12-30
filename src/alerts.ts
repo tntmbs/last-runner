@@ -18,6 +18,7 @@ export function alertPlayer(tune: keyof typeof tunes, message: string) {
     g.gain.setValueAtTime(0.25, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.16)
     o.connect(g).connect(audio.destination); o.start(t); o.stop(t + 0.18)
   }
+  // Not "exact", or Android opens its alarm settings on top of the game.
   if (isApp && document.visibilityState !== 'visible')
-    void LocalNotifications.schedule({ notifications: [{ id: Date.now() % 2147483647, title: 'Last Runner', body: message }] }).catch(() => {})
+    void LocalNotifications.schedule({ notifications: [{ id: Date.now() % 2147483647, title: 'Last Runner', body: message, isExactNotification: false }] }).catch(() => {})
 }

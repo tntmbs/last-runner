@@ -31,4 +31,7 @@ cd android && ./gradlew assembleRelease
 
 Always sign with the same key, or phones will refuse the update.
 
+No Android tools? GitHub also builds the app after each change and leaves it, unsigned, on the `android-build` branch.
+Sign it with `zipalign` and `apksigner` from the Android SDK, then attach it to a new release as `last-runner.apk`.
+
 Map: [OpenFreeMap](https://openfreemap.org), © OpenMapTiles, data from OpenStreetMap.
