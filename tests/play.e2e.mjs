@@ -12,7 +12,7 @@ const step = (m) => console.log(`${((Date.now() - started) / 1000).toFixed(1)}s 
 const north = (m) => ({ latitude: 32.0853 + m / 111195, longitude: 34.7818, accuracy: 6 })
 const phones = await Promise.all(['Noa', 'Amit', 'Dana', 'Yoav'].map(async (name, i) => {
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, geolocation: north(i * 40), permissions: ['geolocation'], hasTouch: true, isMobile: true })
-  const page = await ctx.newPage(); page.setDefaultTimeout(10000)
+  const page = await ctx.newPage(); page.setDefaultTimeout(/localhost/.test(site) ? 10000 : 30000)
   page.on('pageerror', (e) => problems.push(`${name}: ${e.message}`))
   page.on('console', (m) => m.type() === 'error' && !/ERR_FAILED/.test(m.text()) && problems.push(`${name}: ${m.text()}`))
   return { name, ctx, page, shot: (n) => page.screenshot({ path: `${shots}/${n}.png` }) }
@@ -24,6 +24,10 @@ const signUp = async (p) => {
   await p.page.getByLabel('Email').fill(`${p.name.toLowerCase()}-${run}@example.com`)
   await p.page.getByLabel('Password').fill(`play-${run}-${p.name}`)
   await p.page.getByRole('button', { name: 'Create account', exact: true }).click()
+}
+const remove = async (p) => {
+  await p.page.goto(`${site}#/account`); await p.page.getByRole('button', { name: 'Delete my account' }).click()
+  await p.page.getByRole('button', { name: 'Delete account', exact: true }).click(); await p.page.getByRole('button', { name: 'Log in' }).waitFor()
 }
 // One phone never gets the street map: the zone must still show.
 await friends[2].page.route(/openfreemap/, (r) => r.abort())
@@ -67,9 +71,7 @@ try {
   await Promise.all(phones.map((p) => p.page.getByRole('heading', { name: `${r2.name} wins` }).waitFor()))
   await r2.shot('10-win'); step(`${r2.name} wins on every phone`)
   await host.page.getByRole('button', { name: 'Play again' }).click(); await friends[0].page.getByText('Waiting for the host to start').waitFor(); step('rematch lobby')
-  await Promise.all(phones.map(async (p) => {
-    await p.page.goto(`${site}#/account`); await p.page.getByRole('button', { name: 'Delete my account' }).click()
-    await p.page.getByRole('button', { name: 'Delete account', exact: true }).click(); await p.page.getByRole('button', { name: 'Log in' }).waitFor()
-  })); step('test accounts deleted')
-  assert.deepEqual(problems, []); console.log('PASS')
-} catch (e) { await Promise.all(phones.map((p) => p.shot(`fail-${p.name}`).catch(() => {}))); console.log('FAIL', e.message, problems); process.exitCode = 1 } finally { await browser.close() }
+  assert.deepEqual(problems, []) // before deleting: signing out of a deleted account answers 403, which is fine
+  await Promise.all(phones.map(remove)); step('test accounts deleted')
+  console.log('PASS')
+} catch (e) { await Promise.all(phones.map((p) => p.shot(`fail-${p.name}`).catch(() => {}))); console.log('FAIL', e.message, problems); process.exitCode = 1; const gone = await Promise.allSettled(phones.map(remove)); console.log('accounts not removed:', phones.filter((_, i) => gone[i].status === 'rejected').map((p) => p.name)) } finally { await browser.close() }

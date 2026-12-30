@@ -2,7 +2,7 @@ name: Build Android app (unsigned)
 # Builds on GitHub and leaves the unsigned app on the "android-build" branch. Sign it locally: the signing key never leaves its owner.
 on:
   workflow_dispatch:
-  push: { branches: [main], paths: ['android/**', 'src/**', 'package.json', '.github/workflows/android.yml'] }
+  push: { branches: [main], paths: ['capacitor.config.json', 'android/**', 'src/**', 'package.json', '.github/workflows/android.yml'] }
 permissions: { contents: write }
 concurrency: { group: android, cancel-in-progress: true }
 jobs:

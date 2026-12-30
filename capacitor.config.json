@@ -3,5 +3,5 @@
   "appName": "Last Runner",
   "webDir": "dist",
   "android": { "useLegacyBridge": true, "backgroundColor": "#0b0c0a" },
-  "plugins": { "CapacitorHttp": { "enabled": true } }
+  "plugins": { "SystemBars": { "style": "DARK" }, "CapacitorHttp": { "enabled": true } }
 }
