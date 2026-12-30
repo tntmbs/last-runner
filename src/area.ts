@@ -1,3 +1,5 @@
+import clipping, { type MultiPolygon } from 'polygon-clipping'
+
 export type Spot = [lng: number, lat: number]
 export type Area = Spot[]
 type P = [number, number]
@@ -63,4 +65,45 @@ export function clip(area: Area, ring: Spot[]): Area {
     })
   }
   return out as Area
+}
+
+const flatten = (area: Area, [lng, lat]: Spot): P[] => { const wide = M * Math.cos((lat * Math.PI) / 180); return area.map(([x, y]) => [(x - lng) * wide, (y - lat) * M]) }
+const biggest = (shapes: MultiPolygon) => shapes.map((s) => s[0].slice(0, -1) as Area).sort((a, b) => measure(b).size - measure(a).size)[0]
+
+/** The biggest part of `inner` that lies inside `outer`, or null when they don't meet. */
+export function trim(inner: Area, outer: Area): Area | null {
+  return biggest(clipping.intersection([inner], [outer])) ?? null
+}
+
+/** Gives both shapes the same number of corners, so that corner i of the first can travel to corner i of the second. */
+export function pair(from: Area, to: Area): [Area, Area] {
+  const home = from[0], wide = M * Math.cos((home[1] * Math.PI) / 180)
+  const a = simplify(flatten(from, home), 0.5); let b = simplify(flatten(to, home), 0.5)
+  if (signed(a) * signed(b) < 0) b = b.reverse()
+  const walk = (p: P[]) => {
+    const at = [0]; p.forEach((q, i) => { const n = p[(i + 1) % p.length]; at.push(at[i] + Math.hypot(n[0] - q[0], n[1] - q[1])) })
+    const all = at[p.length]
+    return { corners: at.slice(0, -1).map((d) => d / all), point: (t: number): P => {
+      const d = (((t % 1) + 1) % 1) * all; let i = p.length - 1; while (at[i] > d) i--
+      const q = p[i], n = p[(i + 1) % p.length], k = (d - at[i]) / (at[i + 1] - at[i] || 1)
+      return [q[0] + (n[0] - q[0]) * k, q[1] + (n[1] - q[1]) * k]
+    } }
+  }
+  const A = walk(a), B = walk(b), steps = Array.from({ length: 96 }, (_, i) => i / 96)
+  // Turn the second shape so that its sides match the nearest sides of the first.
+  let shift = 0, best = Infinity
+  for (const o of steps) {
+    const cost = steps.reduce((sum, t) => { const p = A.point(t), q = B.point(t + o); return sum + (p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2 }, 0)
+    if (cost < best) { best = cost; shift = o }
+  }
+  const stops = [...A.corners, ...B.corners.map((t) => (t - shift + 1) % 1)].sort((x, y) => x - y).filter((t, i, l) => !i || t - l[i - 1] > 1e-4)
+  const back = (p: P): Spot => [+(home[0] + p[0] / wide).toFixed(6), +(home[1] + p[1] / M).toFixed(6)]
+  return [stops.map((t) => back(A.point(t))), stops.map((t) => back(B.point(t + shift)))]
+}
+
+/** What is left of the first shape when the zone is `p` (0 to 1) of the way to the final one. */
+export function between(from: Area, to: Area, p: number): Area[] {
+  if (p <= 0 || from.length !== to.length) return [from]
+  const now = from.map(([x, y], i): Spot => [x + (to[i][0] - x) * p, y + (to[i][1] - y) * p])
+  try { return clipping.intersection([now], [from]).map((s) => s[0].slice(0, -1) as Area) } catch { return [now] }
 }

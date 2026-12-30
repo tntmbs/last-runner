@@ -6,7 +6,7 @@ export const span = (s: number) => (s === 0 ? 'None' : s < 60 ? `${s} sec` : s %
 const mins = (m: number) => (m === 0 ? 'Right away' : m < 60 ? `${m} min` : m % 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m / 60} h`)
 const plain = String
 
-type Base = { key: string; label: string; hint?: string; when?: (s: Settings) => boolean }
+type Base = { /** Only for a circle, not for drawn areas. */ circle?: boolean; key: string; label: string; hint?: string; when?: (s: Settings) => boolean }
 export type Field = Base & ({ kind: 'steps'; stops: number[]; format: (n: number) => string; typed?: { min: number; max: number; empty?: string } } | { kind: 'choice'; options: [string, string][] } | { kind: 'switch' })
 
 export const defaults: Settings = {
@@ -26,10 +26,10 @@ export const groups: { title: string; fields: Field[] }[] = [
   { title: 'Zone', fields: [
     { key: 'shrink', label: 'Shrinking', kind: 'choice', options: [['steps', 'In steps'], ['smooth', 'Non-stop'], ['off', 'Off']] },
     { key: 'shrink_steps', label: 'Number of steps', kind: 'steps', stops: [1, 2, 3, 4, 5, 6, 8, 10, 12], format: plain, when: (s) => s.shrink === 'steps' },
-    { key: 'final_radius_m', label: 'Final size', hint: 'Distance from the middle to the edge', kind: 'steps', stops: [10, 20, 30, 40, 50, 75, 100, 150, 200, 300, 500, 1000], format: metres, when: shrinks },
+    { key: 'final_radius_m', circle: true, label: 'Final size', hint: 'Distance from the middle to the edge', kind: 'steps', stops: [10, 20, 30, 40, 50, 75, 100, 150, 200, 300, 500, 1000], format: metres, when: shrinks },
     { key: 'shrink_start_min', label: 'Starts shrinking after', kind: 'steps', stops: [0, 1, 2, 3, 5, 10, 15, 20, 30, 45, 60, 90, 120], format: mins, when: shrinks },
     { key: 'shrink_end_min', label: 'Reaches final size after', kind: 'steps', stops: [3, 5, 10, 15, 20, 25, 30, 45, 60, 90, 120, 180, 240, 360, 480], format: mins, when: shrinks },
-    { key: 'move_centre', label: 'Zone drifts to a random spot', kind: 'switch', when: shrinks },
+    { key: 'move_centre', circle: true, label: 'Zone drifts to a random spot', kind: 'switch', when: shrinks },
     { key: 'outside', label: 'Runner stays outside the zone', kind: 'choice', options: [['reveal', 'Shown live'], ['caught', 'Caught'], ['none', 'Nothing']] },
     { key: 'outside_grace_s', label: 'Time to get back in', kind: 'steps', stops: [5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 300], format: span, when: (s) => s.outside !== 'none' },
   ] },

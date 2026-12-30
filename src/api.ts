@@ -5,8 +5,8 @@ export const supabase = createClient(import.meta.env.VITE_SUPABASE_URL, import.m
 export const SITE_URL: string = import.meta.env.VITE_SITE_URL
 
 export type Role = 'runner' | 'hunter' | 'out'
-export type Settings = { area?: Area; [key: string]: number | string | boolean | Area | undefined }
-export interface Zone { lat: number; lng: number; r: number }
+export type Settings = { area?: Area; final_area?: Area; [key: string]: number | string | boolean | Area | undefined }
+export interface Zone { lat: number; lng: number; r: number; /** How far the shrink has got, 0 to 1. */ p?: number }
 export interface Player {
   id: string; nickname: string; role: Role; picked: 'runner' | 'hunter'; left: boolean; online: boolean; gps: boolean
   catches: number; metres: number; caught_at: string | null

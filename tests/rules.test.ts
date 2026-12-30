@@ -252,6 +252,27 @@ describe('drawn area', () => {
       await call(0, 'end_game', { p_game: g })
     }
   })
+  // a square of 100 m in the bottom right arm, with the same number of corners as the L
+  const F = [[250, 50], [350, 50], [350, 150], [300, 150], [250, 150], [250, 100]], final_area = F.map(deg)
+  it('shrinks from the first drawing to the second', async () => {
+    const g = await game(3, { area, final_area, shrink: 'smooth', shrink_start_min: 0, shrink_end_min: 10, outside: 'reveal', ping_every_s: 600 })
+    const out = async (x: number, y: number) => { await sync(1, g, pos(x, y)); return (await sync(1, g)).me.outside_since !== null }
+    await at(61); expect(await out(50, 350)).toBe(false); expect(await out(300, 100)).toBe(false); expect(await out(300, 300)).toBe(true)
+    await at(60 + 300); let v = await sync(1, g); expect(v.zone.p).toBeCloseTo(0.5); expect(v.next_zone.p).toBe(1)
+    expect(await out(50, 350)).toBe(true); expect(await out(300, 100)).toBe(false)
+    await at(60 + 700); v = await sync(1, g); expect(v.zone.p).toBe(1); expect((v.zone.lng - C.lng) * 111195 * Math.cos((C.lat * Math.PI) / 180)).toBeCloseTo(300, 0); expect((v.zone.lat - C.lat) * 111195).toBeCloseTo(100, 0)
+    expect(v.zone.r).toBeGreaterThan(70); expect(v.zone.r).toBeLessThan(74)
+    expect(await out(260, 60)).toBe(false); expect(await out(240, 100)).toBe(true); expect(await out(100, 100)).toBe(true) // 10 m is over the 5 m accuracy
+  })
+  it('checks the final drawing', async () => {
+    const make = (f: unknown, more = {}) => call(0, 'create_game', { p_name: 'a', p_settings: { area, final_area: f, ...more }, p_lat: 1, p_lng: 1 })
+    expect((await make(final_area)).settings.final_area).toHaveLength(6)
+    expect((await make(final_area, { shrink: 'off' })).settings.final_area).toBeUndefined()
+    expect((await make(undefined)).settings.final_area).toBeUndefined()
+    await expect(make(final_area.slice(1))).rejects.toThrow(/final area again/); await expect(make('x')).rejects.toThrow(/final area again/)
+    await expect(make(F.map(([x, y]) => deg([x, y + 200])))).rejects.toThrow(/inside the starting/)
+    await expect(make(F.map(([x, y]) => deg([300 + x / 100, 100 + y / 100])))).rejects.toThrow(/too small/)
+  })
   it('can be changed back to a circle', async () => {
     const g = await game(2, { area }, false)
     const v = await call(0, 'update_game', { p_game: g, p_name: 'x', p_settings: { ...base, radius_m: 300 }, p_lat: C.lat, p_lng: C.lng })
@@ -260,7 +281,7 @@ describe('drawn area', () => {
   })
   it('refuses nonsense, specks and countries', async () => {
     const make = (a: unknown) => call(0, 'create_game', { p_name: 'a', p_settings: { area: a }, p_lat: 1, p_lng: 1 })
-    for (const bad of [[], [[1, 1], [2, 2]], [[1, 1], ['x', 2], [3, 3]], [1, 2, 3], [[1e300, 1], [2, 2], [3, 3]], Array(101).fill([1, 1])]) await expect(make(bad)).rejects.toThrow(/again/)
+    for (const bad of [[], [[1, 1], [2, 2]], [[1, 1], ['x', 2], [3, 3]], [1, 2, 3], [[1e300, 1], [2, 2], [3, 3]], Array(201).fill([1, 1])]) await expect(make(bad)).rejects.toThrow(/again/)
     await expect(make([[0, 0], [10, 0], [10, 10]].map(deg))).rejects.toThrow(/too small/)
     await expect(make([[30, 30], [35, 30], [35, 35]])).rejects.toThrow(/too big/)
   })

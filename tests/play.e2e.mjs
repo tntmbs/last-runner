@@ -44,14 +44,23 @@ try {
   if (!circle) {
     await most.fill(''); await most.blur(); assert.equal(await host.page.getByRole('slider', { name: 'Most players allowed' }).getAttribute('aria-valuetext'), 'Unlimited')
     await host.page.getByText('Draw it').click()
-    await host.page.getByRole('button', { name: 'Create game' }).click(); await host.page.getByText('Draw your area on the map first.').waitFor()
+    await host.page.getByRole('button', { name: 'Create game' }).click(); await host.page.getByText('Draw the starting area on the map first.').waitFor()
     await host.page.locator('.picker').scrollIntoViewIfNeeded(); await host.page.waitForTimeout(2500)
-    await host.page.getByRole('button', { name: 'Start drawing' }).click()
+    await host.page.getByRole('button', { name: '1. Draw the starting area' }).click()
     const b = await host.page.locator('.picker').boundingBox(), x = b.x + b.width / 2, y = b.y + b.height / 2
     await host.page.mouse.move(x - 90, y + 70); await host.page.mouse.down()
     for (const [dx, dy] of [[-110, -60], [-40, -120], [30, -100], [120, -110], [100, 0], [30, 40], [40, 110], [-60, 100], [-95, 60]]) await host.page.mouse.move(x + dx, y + dy, { steps: 6 })
     await host.page.screenshot({ path: `${shots}/2-drawing.png` }); await host.page.mouse.up()
-    await host.page.getByText('Your area is about').waitFor(); await host.page.getByRole('button', { name: 'Draw again' }).waitFor(); step('area drawn')
+    await host.page.getByText('Now draw where the zone ends').waitFor()
+    await host.page.getByRole('button', { name: 'Create game' }).click(); await host.page.getByText('Now draw the final area, where the zone ends.').waitFor(); await host.page.waitForTimeout(600)
+    const trace = async (points) => {
+      await host.page.getByRole('button', { name: /(Draw|Redraw) (the )?final/ }).click(); await host.page.locator('.picker').scrollIntoViewIfNeeded()
+      const b = await host.page.locator('.picker').boundingBox(), x = b.x + b.width / 2, y = b.y + b.height / 2
+      await host.page.mouse.move(x + points[0][0], y + points[0][1]); await host.page.mouse.down(); for (const [dx, dy] of points.slice(1)) await host.page.mouse.move(x + dx, y + dy, { steps: 6 }); await host.page.mouse.up()
+    }
+    await trace([[-170, -170], [-150, -170], [-150, -150], [-170, -150]]); await host.page.getByText('Draw the final area inside the starting area.').waitFor()
+    await trace([[-165, -40], [-20, -50], [0, 10], [-30, 45], [-160, 40]]) // sticks out on the left, so it gets trimmed
+    await host.page.getByText('The zone shrinks from about').waitFor(); await host.page.getByRole('button', { name: 'Redraw final' }).waitFor(); assert.equal(await host.page.getByRole('slider', { name: 'Final size', exact: true }).count(), 0); step('both areas drawn')
   }
   await host.page.waitForTimeout(2500); await host.page.evaluate(() => scrollTo(0, 0)); await host.shot('2-settings')
   await host.page.screenshot({ path: `${shots}/2-settings-full.png`, fullPage: true })

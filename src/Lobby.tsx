@@ -2,24 +2,19 @@ import QRCode from 'qrcode'
 import { useEffect, useState } from 'preact/hooks'
 import { call, SITE_URL, type Game } from './api'
 import { Rules, Setup } from './Setup'
-import { Problem, Sheet, useAction } from './ui'
+import { Problem, Share, Sheet, useAction } from './ui'
 
 export function Lobby({ game, onGame, leave }: { game: Game; onGame: (g: Game) => void; leave: () => Promise<void> }) {
-  const [editing, setEditing] = useState(false), [rules, setRules] = useState(false), [qr, setQr] = useState(''), [copied, setCopied] = useState(false)
+  const [editing, setEditing] = useState(false), [rules, setRules] = useState(false), [qr, setQr] = useState('')
   const { busy, error, run } = useAction()
   const link = `${SITE_URL}#/join/${game.code}`, host = game.host === game.me.id, picking = game.settings.roles === 'pick'
   useEffect(() => { QRCode.toDataURL(link, { margin: 1, width: 360, color: { dark: '#0b0c0a', light: '#efff1f' } }).then(setQr) }, [link])
-  const share = async () => {
-    const text = `Join my Last Runner game "${game.name}". Code: ${game.code}`
-    if (navigator.share) { try { await navigator.share({ title: 'Last Runner', text, url: link }) } catch { /* closed the share menu */ } return }
-    await navigator.clipboard.writeText(`${text}\n${link}`); setCopied(true); setTimeout(() => setCopied(false), 2000)
-  }
   if (editing) return <Setup game={game} onDone={(g) => { onGame(g); setEditing(false) }} back={() => setEditing(false)} />
   return <main class="page">
     <header class="bar"><button class="text" onClick={() => (location.hash = '#/')}>Back</button><h1>{game.name}</h1></header>
     <section class="invite">
       {qr && <img src={qr} alt={`QR code to join game ${game.code}`} width={132} height={132} />}
-      <div><span>Game code</span><strong class="code">{game.code}</strong><button class="plain" onClick={() => run(share)}>{copied ? 'Copied' : 'Invite friends'}</button></div>
+      <div><span>Game code</span><strong class="code">{game.code}</strong><Share text={`Join my Last Runner game "${game.name}". Code: ${game.code}`} url={link}>Invite friends</Share></div>
     </section>
     <section class="group"><h2>Players <span class="count">{game.players.length}{game.settings.max_players ? ` of ${game.settings.max_players}` : ''}</span></h2>
       <ul class="people">{game.players.map((p) => <li key={p.id}>

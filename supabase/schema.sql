@@ -121,23 +121,42 @@ create or replace function app.xy(c_lat float8, c_lng float8, lat float8, lng fl
   select point(radians(lng - c_lng) * 6371000 * cos(radians(c_lat)), radians(lat - c_lat) * 6371000)
 $$;
 
+-- The middle of a drawn shape, as lng (x) and lat (y).
+create or replace function app.middle(pts jsonb, out x float8, out y float8) language sql immutable as $$
+  select (min((e->>0)::float8) + max((e->>0)::float8)) / 2, (min((e->>1)::float8) + max((e->>1)::float8)) / 2 from jsonb_array_elements(pts) e
+$$;
+-- A drawn shape: 3 to 200 corners as [lng, lat].
+create or replace function app.is_shape(pts jsonb) returns boolean language plpgsql immutable as $$
+begin
+  if jsonb_typeof(pts) is distinct from 'array' then return false; end if;
+  if jsonb_array_length(pts) not between 3 and 200 or exists (select 1 from jsonb_array_elements(pts) e
+      where jsonb_typeof(e) <> 'array' or jsonb_typeof(e->0) is distinct from 'number' or jsonb_typeof(e->1) is distinct from 'number') then return false; end if;
+  return not exists (select 1 from jsonb_array_elements(pts) e where abs((e->>0)::numeric) > 180 or abs((e->>1)::numeric) > 85);
+end $$;
+create or replace function app.tidy_shape(pts jsonb) returns jsonb language sql immutable as $$
+  select jsonb_agg(jsonb_build_array(round((e->>0)::numeric, 6), round((e->>1)::numeric, 6)) order by i) from jsonb_array_elements(pts) with ordinality x(e, i)
+$$;
+-- The shape on the way from `a` (p = 0) to `b` (p = 1), in metres from the centre. Corner i of `a` travels to corner i of `b`.
+create or replace function app.morph(a jsonb, b jsonb, p float8, c_lat float8, c_lng float8) returns polygon language sql immutable as $$
+  select ('(' || string_agg(app.xy(c_lat, c_lng,
+      (x.e->>1)::float8 + ((y.e->>1)::float8 - (x.e->>1)::float8) * p,
+      (x.e->>0)::float8 + ((y.e->>0)::float8 - (x.e->>0)::float8) * p)::text, ',' order by x.i) || ')')::polygon
+    from jsonb_array_elements(a) with ordinality x(e, i) join jsonb_array_elements(b) with ordinality y(e, i) on x.i = y.i
+$$;
+
 -- Clean settings plus where to play. With a drawn area (settings.area, a list of [lng, lat]) the circle around it becomes the first zone.
+-- settings.final_area, with as many corners, is the shape it shrinks to.
 create or replace function app.place(s jsonb, lat float8, lng float8, out settings jsonb, out c_lat float8, out c_lng float8, out area polygon)
 language plpgsql immutable as $$
-declare pts jsonb; r float8;
+declare pts jsonb; fin jsonb; r float8; shape polygon;
 begin
   settings := app.clean_settings(s); c_lat := lat; c_lng := lng;
   if jsonb_typeof(s) is distinct from 'object' or jsonb_typeof(s->'area') is distinct from 'array' then
     perform app.check_centre(lat, lng); return;
   end if;
   pts := s->'area';
-  if jsonb_array_length(pts) not between 3 and 100 or exists (select 1 from jsonb_array_elements(pts) e
-      where jsonb_typeof(e) <> 'array' or jsonb_typeof(e->0) is distinct from 'number' or jsonb_typeof(e->1) is distinct from 'number') then
-    raise exception 'Draw your area on the map again';
-  end if;
-  if exists (select 1 from jsonb_array_elements(pts) e where abs((e->>0)::numeric) > 180 or abs((e->>1)::numeric) > 85) then
-    raise exception 'Draw your area on the map again';
-  end if;
+  if not app.is_shape(pts) then raise exception 'Draw your area on the map again'; end if;
+  pts := app.tidy_shape(pts);
   select (min((e->>1)::float8) + max((e->>1)::float8)) / 2, (min((e->>0)::float8) + max((e->>0)::float8)) / 2 into c_lat, c_lng from jsonb_array_elements(pts) e;
   select max(app.xy(c_lat, c_lng, (e->>1)::float8, (e->>0)::float8) <-> point(0, 0)),
       ('(' || string_agg(app.xy(c_lat, c_lng, (e->>1)::float8, (e->>0)::float8)::text, ',' order by i) || ')')::polygon
@@ -145,7 +164,18 @@ begin
   if r > 10000 then raise exception 'That area is too big. Draw a smaller one'; end if;
   if area(area::path) < 1000 then raise exception 'That area is too small. Draw a bigger one'; end if;
   settings := app.clean_settings(s || jsonb_build_object('radius_m', ceil(r) + 1))
-    || jsonb_build_object('area', (select jsonb_agg(jsonb_build_array(round((e->>0)::numeric, 6), round((e->>1)::numeric, 6)) order by i) from jsonb_array_elements(pts) with ordinality x(e, i)));
+    || jsonb_build_object('area', pts);
+  fin := s->'final_area';
+  if fin is null or fin = 'null' or settings->>'shrink' = 'off' then return; end if;
+  if not app.is_shape(fin) or jsonb_array_length(fin) <> jsonb_array_length(pts) then raise exception 'Draw the final area again'; end if;
+  fin := app.tidy_shape(fin);
+  shape := app.morph(fin, fin, 0, c_lat, c_lng);
+  if exists (select 1 from jsonb_array_elements(fin) e where app.xy(c_lat, c_lng, (e->>1)::float8, (e->>0)::float8) <-> area > 3) then
+    raise exception 'Draw the final area inside the starting area';
+  end if;
+  if area(shape::path) < 300 then raise exception 'The final area is too small. Draw a bigger one'; end if;
+  settings := settings || jsonb_build_object('final_area', fin, 'final_radius_m', (select ceil(max(app.xy(c.y, c.x, (e->>1)::float8, (e->>0)::float8) <-> point(0, 0))) + 1
+    from jsonb_array_elements(fin) e, app.middle(fin) c));
 end $$;
 
 -- The signed-in player; creates the profile the first time.
@@ -183,6 +213,7 @@ end $$;
 
 create or replace function app.zone(g app.games, p float8) returns jsonb language sql immutable as $$
   select jsonb_build_object(
+    'p', p,
     'lat', g.lat + (coalesce(g.final_lat, g.lat) - g.lat) * p,
     'lng', g.lng + (coalesce(g.final_lng, g.lng) - g.lng) * p,
     'r', (g.settings->>'radius_m')::float8 + ((g.settings->>'final_radius_m')::float8 - (g.settings->>'radius_m')::float8) * p)
@@ -222,7 +253,7 @@ end $$;
 
 -- Brings a game up to date. Any player's sync does this, so no background job is needed.
 create or replace function app.advance(gid uuid) returns app.games language plpgsql as $$
-declare g app.games; t timestamptz := app.clock(); n int; z jsonb; p app.players; runners int; hunters int;
+declare g app.games; t timestamptz := app.clock(); n int; z jsonb; edge polygon; p app.players; runners int; hunters int;
 begin
   select * into g from app.games where id = gid for update;
   if g.status not in ('headstart','active') then return g; end if;
@@ -243,9 +274,11 @@ begin
     end if;
 
     z := app.zone(g, app.progress(g, t, false));
+    edge := case when g.settings ? 'final_area' then app.morph(g.settings->'area', g.settings->'final_area', (z->>'p')::float8, g.lat, g.lng) end;
     for p in select * from app.players where game_id = gid and role <> 'out' and not has_left and lat is not null loop
       if greatest(app.dist(p.lat, p.lng, (z->>'lat')::float8, (z->>'lng')::float8) - (z->>'r')::float8,
-                  coalesce(app.xy(g.lat, g.lng, p.lat, p.lng) <-> g.area, 0)) > least(coalesce(p.acc, 0), 30) then
+                  coalesce(app.xy(g.lat, g.lng, p.lat, p.lng) <-> g.area, 0),
+                  coalesce(app.xy(g.lat, g.lng, p.lat, p.lng) <-> edge, 0)) > least(coalesce(p.acc, 0), 30) then
         if p.outside_since is null then
           update app.players set outside_since = t where game_id = gid and user_id = p.user_id;
         elsif p.role = 'runner' and g.settings->>'outside' = 'caught'
@@ -464,7 +497,9 @@ begin
     then ((s->>'radius_m')::float8 - (s->>'final_radius_m')::float8) * 0.8 * sqrt(random()) else 0 end;
   ang := random() * 2 * pi();
   goal := point(far * sin(ang), far * cos(ang));
-  if g.area is not null then
+  if s ? 'final_area' then
+    select app.xy(g.lat, g.lng, c.y, c.x) into goal from app.middle(s->'final_area') c;
+  elsif g.area is not null then
     -- End somewhere inside the drawn area with room for the last circle, or as much room as there is.
     for i in 0..400 loop
       try := case when i = 0 and not (s->>'move_centre')::boolean then point(0, 0)

@@ -6,15 +6,15 @@ import './style.css'
 import type { Session } from '@supabase/supabase-js'
 import { render } from 'preact'
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks'
-import { call, Offline, supabase, type Game, type GameSummary } from './api'
+import { call, Offline, SITE_URL, supabase, type Game, type GameSummary } from './api'
 import { Account, Auth, NewPassword, Ring } from './Auth'
-import { follow, onReturn, type Fix } from './geo'
+import { follow, isApp, onReturn, type Fix } from './geo'
 import { Lobby } from './Lobby'
 import { Play } from './Play'
 import { Results } from './Results'
 import { Scan } from './Scan'
 import { Setup } from './Setup'
-import { Problem, useAction } from './ui'
+import { Problem, Share, useAction } from './ui'
 import { Update } from './Update'
 
 const path = () => (location.hash.startsWith('#/') ? location.hash.slice(2) : '').split('/')
@@ -70,6 +70,7 @@ function Home({ nickname }: { nickname: string }) {
     <Problem>{error}</Problem>
     {!!games?.length && <section class="group"><h2>Your games</h2><ul class="games">{games.map((g) => <li key={g.id}><a href={`#/game/${g.id}`}><b>{g.name}</b><span>{g.status === 'ended' && g.won ? 'You won' : state[g.status]}, {g.players} {g.players === 1 ? 'player' : 'players'}</span></a></li>)}</ul></section>}
     {games && !games.length && !busy && <ol class="how"><li><b>Pick a zone</b>Choose where you play, how big it is and how fast it shrinks.</li><li><b>Invite friends</b>Send the link or let them scan the code.</li><li><b>Run or hunt</b>Runners are pinged every few minutes. Get caught and you become a hunter.</li></ol>}
+    {isApp && <section class="site"><div><b>Last Runner website</b><a href={SITE_URL} target="_blank" rel="noopener">{SITE_URL.replace(/^https:\/\/|\/$/g, '')}</a></div><Share text="Play Last Runner with me, a real-life chase on the map." url={SITE_URL}>Share</Share></section>}
   </main>
 }
 
