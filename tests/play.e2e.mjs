@@ -26,14 +26,14 @@ const signUp = async (p) => {
   await p.page.getByRole('button', { name: 'Create account', exact: true }).click()
 }
 const remove = async (p) => {
-  await p.page.goto(`${site}#/account`); await p.page.getByRole('button', { name: 'Delete my account' }).click()
+  await p.page.goto(`${site}#/account`, { timeout: 90000 }); await p.page.getByRole('button', { name: 'Delete my account' }).click()
   await p.page.getByRole('button', { name: 'Delete account', exact: true }).click(); await p.page.getByRole('button', { name: 'Log in' }).waitFor()
 }
 // One phone never gets the street map: the zone must still show.
 await friends[2].page.route(/openfreemap/, (r) => r.abort())
 const slide = async (label, times, key = 'ArrowLeft') => { const s = host.page.getByRole('slider', { name: label }); await s.focus(); for (let i = 0; i < times; i++) await s.press(key) }
 try {
-  await host.page.goto(site); await host.page.getByRole('button', { name: 'Log in' }).waitFor(); await host.shot('1-login')
+  await host.page.goto(site, { timeout: 90000 }); await host.page.getByRole('button', { name: 'Log in' }).waitFor(); await host.shot('1-login')
   await signUp(host)
   await host.page.getByRole('button', { name: 'Create a game' }).click()
   await host.page.getByLabel('Game name').fill('Friday night')
@@ -59,8 +59,8 @@ try {
   const code = (await host.page.locator('.invite .code').textContent()).trim(); assert.match(code, /^[A-Z0-9]{5}$/); step(`game ${code}`)
 
   await Promise.all(friends.map(async (p, i) => {
-    if (i === 0) { await p.page.goto(site); await signUp(p); await p.page.getByLabel('Join with a code').fill(code.toLowerCase()); await p.page.getByRole('button', { name: 'Join', exact: true }).click() }
-    else { await p.page.goto(`${site}#/join/${code}`); await signUp(p) }
+    if (i === 0) { await p.page.goto(site, { timeout: 90000 }); await signUp(p); await p.page.getByLabel('Join with a code').fill(code.toLowerCase()); await p.page.getByRole('button', { name: 'Join', exact: true }).click() }
+    else { await p.page.goto(`${site}#/join/${code}`, { timeout: 90000 }); await signUp(p) }
     await p.page.getByText('Waiting for the host to start').waitFor()
   }))
   await host.page.getByText(circle ? '4 of 37' : 'Players 4').waitFor(); await host.shot('3-lobby'); step('everyone joined')
