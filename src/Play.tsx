@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks'
 import { call, type Game, type GameEvent } from './api'
 import { alertPlayer, askToNotify } from './alerts'
-import { isApp, keepAwake, type Fix } from './geo'
+import { isApp, keepAwake, LOCATION_OFF, openSettings, type Fix } from './geo'
 import { GameMap } from './map'
 import { Rules } from './Setup'
 import { clock, Problem, Sheet, useAction } from './ui'
@@ -33,7 +33,10 @@ export function Play({ game, onGame, fix, problem, offline, skew, leave }: {
   const runners = game.players.filter((p) => p.role === 'runner' && !p.left), hunting = game.status === 'active'
 
   useEffect(() => { const t = setInterval(() => tick((n) => n + 1), 500); return () => clearInterval(t) }, [])
-  useEffect(() => { void askToNotify(); return keepAwake() }, [])
+  useEffect(keepAwake, [])
+  // Android shows one permission question at a time, so wait until the location one is answered.
+  const located = !!(fix || problem)
+  useEffect(() => { if (located) void askToNotify() }, [located])
 
   const lastEvent = useRef(game.events.at(-1)?.id ?? 0), role = useRef(me.role), was = useRef({ outside: false, claim: 0 }), hide = useRef(0)
   const say = (m: string) => { setToast(m); clearTimeout(hide.current); hide.current = window.setTimeout(() => setToast(''), 5000) }
@@ -77,7 +80,7 @@ export function Play({ game, onGame, fix, problem, offline, skew, leave }: {
       </div>
       <p class="time">{hunting ? `Game ends in ${clock(when(game.ends_at) - now)}` : me.role === 'hunter' ? 'Give the runners time to get away' : 'Get away and stay in the zone'}</p>
       {me.outside_since && hunting && <div class="alarm" role="alert"><b>Outside the zone</b><span>{outsideWarn}</span></div>}
-      {(offline || problem) && <div class="alarm soft" role="status">{offline ? 'No connection. Trying again.' : problem}</div>}
+      {(offline || problem) && <div class="alarm soft" role="status">{offline ? 'No connection. Trying again.' : problem}{isApp && !offline && problem === LOCATION_OFF && <button class="plain solid" onClick={openSettings}>Open settings</button>}</div>}
       {toast && <div class="toast" role="status">{toast}</div>}
     </div>
     <div class="deck">
