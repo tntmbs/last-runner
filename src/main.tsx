@@ -8,7 +8,7 @@ import { render } from 'preact'
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks'
 import { call, Offline, supabase, type Game, type GameSummary } from './api'
 import { Account, Auth, NewPassword, Ring } from './Auth'
-import { follow, type Fix } from './geo'
+import { follow, onReturn, type Fix } from './geo'
 import { Lobby } from './Lobby'
 import { Play } from './Play'
 import { Results } from './Results'
@@ -88,9 +88,8 @@ function GameScreen({ id }: { id: string }) {
   useEffect(() => {
     if (gone) return
     void sync()
-    const t = setInterval(sync, 3000), back = () => document.visibilityState === 'visible' && void sync()
-    document.addEventListener('visibilitychange', back)
-    return () => { clearInterval(t); document.removeEventListener('visibilitychange', back) }
+    const t = setInterval(sync, 3000), off = onReturn(sync)
+    return () => { clearInterval(t); off() }
   }, [sync, gone])
   // Location is followed only while a game is being played.
   useEffect(() => {

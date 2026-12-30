@@ -11,4 +11,16 @@ public class MainActivity extends BridgeActivity {
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
     }
+
+    @Override
+    public void onStart() {
+        super.onStart();
+        if (bridge != null) bridge.triggerWindowJSEvent("appback");
+    }
+
+    @Override
+    public void onStop() {
+        if (bridge != null) bridge.triggerWindowJSEvent("appaway");
+        super.onStop();
+    }
 }

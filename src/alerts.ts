@@ -1,5 +1,5 @@
 import { LocalNotifications } from '@capacitor/local-notifications'
-import { isApp } from './geo'
+import { isApp, isAway } from './geo'
 
 let audio: AudioContext | undefined
 /** Browsers only allow sound after a tap, so this runs on the first one. */
@@ -19,6 +19,6 @@ export function alertPlayer(tune: keyof typeof tunes, message: string) {
     o.connect(g).connect(audio.destination); o.start(t); o.stop(t + 0.18)
   }
   // Not "exact", or Android opens its alarm settings on top of the game.
-  if (isApp && document.visibilityState !== 'visible')
+  if (isApp && isAway())
     void LocalNotifications.schedule({ notifications: [{ id: Date.now() % 2147483647, title: 'Last Runner', body: message, isExactNotification: false }] }).catch(() => {})
 }

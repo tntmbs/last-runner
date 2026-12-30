@@ -4,6 +4,18 @@ import type { BackgroundGeolocationPlugin } from '@capacitor-community/backgroun
 export const isApp = Capacitor.isNativePlatform()
 const Background = registerPlugin<BackgroundGeolocationPlugin>('BackgroundGeolocation')
 
+// The app's page always counts as visible (see AwakeWebView), so the app reports this itself.
+let away = false
+if (isApp) { addEventListener('appaway', () => { away = true }); addEventListener('appback', () => { away = false }) }
+/** Is the player looking at something else, or is the screen off? */
+export const isAway = () => (isApp ? away : document.visibilityState !== 'visible')
+/** Calls back each time the player returns to the game. Returns a stop function. */
+export function onReturn(back: () => void): () => void {
+  const target = isApp ? window : document, name = isApp ? 'appback' : 'visibilitychange', check = () => { if (!isAway()) back() }
+  target.addEventListener(name, check)
+  return () => target.removeEventListener(name, check)
+}
+
 export interface Fix { lat: number; lng: number; acc: number; heading: number | null; at: number }
 
 export const LOCATION_OFF = 'Location is off, so the game can’t see you.'
@@ -24,10 +36,9 @@ export function follow(onFix: (f: Fix) => void, onProblem: (message: string) => 
     }
     const stop = () => { id?.then((i) => Background.removeWatcher({ id: i })).catch(() => {}) }
     // Back from the phone's settings: try again.
-    const back = () => { if (document.visibilityState === 'visible' && inSettings) { inSettings = false; stop(); start() } }
     start()
-    document.addEventListener('visibilitychange', back)
-    return () => { document.removeEventListener('visibilitychange', back); stop() }
+    const off = onReturn(() => { if (inSettings) { inSettings = false; stop(); start() } })
+    return () => { off(); stop() }
   }
   if (!navigator.geolocation) { onProblem('This browser can’t share your location.'); return () => {} }
   const id = navigator.geolocation.watchPosition(
@@ -46,8 +57,8 @@ export const locateOnce = () => new Promise<Fix>((ok, no) => {
 /** Keeps the screen on while the website is open, because browsers stop sharing location when it goes dark. */
 export function keepAwake(): () => void {
   let lock: any, on = true
-  const get = () => { if (on && document.visibilityState === 'visible') (navigator as any).wakeLock?.request('screen').then((l: any) => { if (on) lock = l; else l.release() }).catch(() => {}) }
+  const get = () => { if (on && !isAway()) (navigator as any).wakeLock?.request('screen').then((l: any) => { if (on) lock = l; else l.release() }).catch(() => {}) }
   get()
-  document.addEventListener('visibilitychange', get)
-  return () => { on = false; document.removeEventListener('visibilitychange', get); lock?.release().catch(() => {}) }
+  const off = onReturn(get)
+  return () => { on = false; off(); lock?.release().catch(() => {}) }
 }
