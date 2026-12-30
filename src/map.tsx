@@ -1,9 +1,10 @@
-import { useEffect, useRef } from 'preact/hooks'
+import { useEffect, useRef, useState } from 'preact/hooks'
 import * as maplibregl from 'maplibre-gl'
 import type { Map as GlMap, Marker, GeoJSONSource } from 'maplibre-gl'
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url'
 import 'maplibre-gl/dist/maplibre-gl.css'
 import type { Game, Player, Zone } from './api'
+import { clip, measure, outline, type Area } from './area'
 import type { Fix } from './geo'
 
 maplibregl.setWorkerUrl(workerUrl)
@@ -56,10 +57,13 @@ function makeMap(el: HTMLElement, centre: { lat: number; lng: number }, zoom: nu
   map.on('remove', () => { stopped = true; clearTimeout(retry) })
   return map
 }
-function drawZone(map: GlMap, z: Zone, next: Zone | null) {
+/** The zone is a circle, or the part of the drawn area inside that circle. */
+function drawZone(map: GlMap, z: Zone | null, next: Zone | null, area?: Area) {
   const set = (id: string, d: any) => (map.getSource(id) as GeoJSONSource | undefined)?.setData(d)
-  set('outside', shape([WORLD, ring(z)])); set('zone', shape([ring(z)]))
-  set('next', next && Math.abs(next.r - z.r) > 1 ? shape([ring(next)]) : nothing)
+  const edge = (c: Zone) => { if (!area) return ring(c); const a = clip(area, ring(c)); return [...a, ...a.slice(0, 1)] }
+  const line = z ? edge(z) : []
+  set('outside', line.length ? shape([WORLD, line]) : nothing); set('zone', line.length ? shape([line]) : nothing)
+  set('next', z && next && Math.abs(next.r - z.r) > 1 ? shape([edge(next)]) : nothing)
 }
 
 function pin(kind: string, label: string) {
@@ -75,12 +79,12 @@ export function GameMap({ game, me }: { game: Game; me: Fix | null }) {
   const latest = useRef(game)
   latest.current = game
   useEffect(() => {
-    const m = makeMap(box.current!, game.zone, 14, () => drawZone(m, latest.current.zone, latest.current.next_zone))
+    const m = makeMap(box.current!, game.zone, 14, () => drawZone(m, latest.current.zone, latest.current.next_zone, latest.current.settings.area))
     m.fitBounds(bounds(game.zone), { padding: 30, duration: 0 })
     map.current = m
     return () => { m.remove(); pins.current.clear() }
   }, [])
-  useEffect(() => drawZone(map.current!, game.zone, game.next_zone), [game])
+  useEffect(() => drawZone(map.current!, game.zone, game.next_zone, game.settings.area), [game])
   useEffect(() => {
     const live = new Set<string>()
     const put = (id: string, lat: number, lng: number, kind: string, label: string, turn: number | null) => {
@@ -104,32 +108,73 @@ export function GameMap({ game, me }: { game: Game; me: Fix | null }) {
   </div>
 }
 
-/** The zone stays in the middle of the picture; the player moves the map under it. */
-export function ZonePicker({ value, radius, onMove }: { value: { lat: number; lng: number } | null; radius: number; onMove: (p: { lat: number; lng: number }) => void }) {
-  const box = useRef<HTMLDivElement>(null), map = useRef<GlMap | undefined>(undefined), size = useRef(radius), moved = useRef(onMove)
-  const last = useRef<{ lat: number; lng: number } | null>(null)
-  size.current = radius; moved.current = onMove
-  const draw = () => { const m = map.current; if (!m) return; const c = m.getCenter(); drawZone(m, { lat: c.lat, lng: c.lng, r: size.current }, null) }
+/**
+ * Picks where to play. A circle stays in the middle of the picture and the player moves the map under it.
+ * A drawn area is drawn with a finger over the map, and then stays where it is on the ground.
+ */
+export function ZonePicker({ value, radius, drawn, area, onMove, onDraw }: {
+  value: { lat: number; lng: number } | null; radius: number; drawn: boolean; area?: Area
+  onMove: (p: { lat: number; lng: number }) => void; onDraw: (a: Area) => void
+}) {
+  const box = useRef<HTMLDivElement>(null), map = useRef<GlMap | undefined>(undefined), now = useRef({ radius, drawn, area }), moved = useRef(onMove)
+  const last = useRef<{ lat: number; lng: number } | null>(null), path = useRef<[number, number][]>([])
+  const [drawing, setDrawing] = useState(false), [ink, setInk] = useState('')
+  now.current = { radius, drawn, area }; moved.current = onMove
+  const draw = () => {
+    const m = map.current, { radius: r, drawn: d, area: a } = now.current
+    if (!m) return
+    if (d) return drawZone(m, a ? { ...measure(a) } : null, null, a)
+    const c = m.getCenter(); drawZone(m, { lat: c.lat, lng: c.lng, r }, null)
+  }
+  const fit = (duration: number) => {
+    const { radius: r, drawn: d, area: a } = now.current
+    if (d && a) map.current!.fitBounds(bounds(measure(a)), { padding: 16, duration })
+    else if (!d && last.current) map.current!.fitBounds(bounds({ ...last.current, r }), { padding: 24, duration })
+  }
   useEffect(() => {
-    const m = makeMap(box.current!, value ?? { lat: 25, lng: 15 }, value ? 14 : 1, () => { if (last.current || value) draw() })
-    if (value) m.fitBounds(bounds({ ...value, r: radius }), { padding: 24, duration: 0 })
+    const m = makeMap(box.current!, value ?? { lat: 25, lng: 15 }, value ? 14 : 1, () => { if (last.current || value || now.current.drawn) draw() })
+    map.current = m
     m.on('move', draw)
     m.on('moveend', (e: any) => {
       const c = m.getCenter()
       if (e.originalEvent) { last.current = { lat: c.lat, lng: c.lng }; moved.current(last.current) }
     })
-    map.current = m
+    if (value) { last.current = value; fit(0) }
     return () => m.remove()
   }, [])
   useEffect(() => {
     if (!value || !map.current) return
     if (last.current?.lat === value.lat && last.current?.lng === value.lng) return
     last.current = value
-    map.current.fitBounds(bounds({ ...value, r: size.current }), { padding: 24, duration: 0 })
+    map.current.fitBounds(bounds({ ...value, r: now.current.drawn ? 500 : now.current.radius }), { padding: 24, duration: 0 })
   }, [value])
+  const first = useRef(true)
   useEffect(() => {
-    const m = map.current; if (!m || !last.current) return
-    m.fitBounds(bounds({ ...last.current, r: radius }), { padding: 24, duration: 200 })
-  }, [radius])
-  return <div class="picker"><div class="map" ref={box} /><span class="cross" aria-hidden="true" /></div>
+    if (first.current) { first.current = false; return }
+    if (!drawn) setDrawing(false)
+    draw(); fit(200)
+  }, [radius, drawn, area])
+
+  const spot = (e: PointerEvent): [number, number] => { const b = box.current!.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top] }
+  const down = (e: PointerEvent) => { if (!e.isPrimary) return; (e.currentTarget as Element).setPointerCapture(e.pointerId); path.current = [spot(e)] }
+  const move = (e: PointerEvent) => {
+    if (!e.isPrimary || !path.current.length) return
+    path.current.push(spot(e)); setInk(path.current.map((p) => p.join()).join(' '))
+  }
+  const up = (e: PointerEvent) => {
+    if (!e.isPrimary || !path.current.length) return
+    const corners = outline(path.current)
+    path.current = []; setInk('')
+    if (corners.length < 3) return // a tap, not a drawing
+    setDrawing(false)
+    onDraw(corners.map((p) => { const { lng, lat } = map.current!.unproject(p); return [+lng.toFixed(6), +lat.toFixed(6)] }))
+  }
+  return <><div class="picker">
+    <div class="map" ref={box} />
+    {!drawn && <span class="cross" aria-hidden="true" />}
+    {drawing && <svg class="ink" aria-label="Drawing area" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={() => { path.current = []; setInk('') }}><polygon points={ink} /></svg>}
+  </div>
+  {drawn && (drawing ? <div class="pair pen"><b>Drag around your area</b><button class="plain" onClick={() => setDrawing(false)}>Cancel</button></div>
+    : <button class={area ? 'plain' : 'main'} onClick={() => setDrawing(true)}>{area ? 'Draw again' : 'Start drawing'}</button>)}
+  </>
 }

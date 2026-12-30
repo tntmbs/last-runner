@@ -1,10 +1,11 @@
 import { createClient } from '@supabase/supabase-js'
+import type { Area } from './area'
 
 export const supabase = createClient(import.meta.env.VITE_SUPABASE_URL, import.meta.env.VITE_SUPABASE_KEY)
 export const SITE_URL: string = import.meta.env.VITE_SITE_URL
 
 export type Role = 'runner' | 'hunter' | 'out'
-export type Settings = Record<string, number | string | boolean>
+export type Settings = { area?: Area; [key: string]: number | string | boolean | Area | undefined }
 export interface Zone { lat: number; lng: number; r: number }
 export interface Player {
   id: string; nickname: string; role: Role; picked: 'runner' | 'hunter'; left: boolean; online: boolean; gps: boolean
@@ -19,8 +20,8 @@ export interface Game {
   winner: 'hunters' | 'runners' | 'nobody' | null; winners: string[]
   zone: Zone; next_zone: Zone | null
   me: { id: string; role: Role; outside_since: string | null; catch_code: string | null; code_locked_until: string | null }
-  claim_on_me: { id: number; by: string; at: string } | null
-  my_claim: { id: number; who: string; status: 'pending' | 'accepted' | 'denied' | 'cancelled' } | null
+  claim_on_me: { id: number; by: string; at: string; by_runner: boolean } | null
+  my_claim: { id: number; who: string; status: 'pending' | 'accepted' | 'denied' | 'cancelled' | 'expired' } | null
   players: Player[]; events: GameEvent[]; error?: string
 }
 export interface GameSummary { id: string; code: string; name: string; status: Game['status']; host: boolean; players: number; winner: string | null; won: boolean }

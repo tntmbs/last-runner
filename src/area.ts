@@ -1,0 +1,66 @@
+export type Spot = [lng: number, lat: number]
+export type Area = Spot[]
+type P = [number, number]
+const M = 111195 // metres in one degree of latitude
+
+const turn = (a: P, b: P, c: P) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+const cut = (a: P, b: P, c: P, d: P): P => { const s = turn(c, d, a), t = s / (s - turn(c, d, b)); return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t] }
+const signed = (p: P[]) => p.reduce((sum, a, i) => { const b = p[(i + 1) % p.length]; return sum + a[0] * b[1] - b[0] * a[1] }, 0) / 2
+
+/** Turns a line that crosses itself into one simple shape, keeping the bigger part at each crossing. */
+export function uncross(points: P[]): P[] {
+  let p = points
+  search: for (;;) {
+    for (let i = 0; i < p.length; i++) for (let j = i + 2; j < p.length; j++) {
+      if (i === 0 && j === p.length - 1) continue
+      const a = p[i], b = p[i + 1], c = p[j], d = p[(j + 1) % p.length]
+      if (turn(a, b, c) * turn(a, b, d) >= 0 || turn(c, d, a) * turn(c, d, b) >= 0) continue
+      const x = cut(a, b, c, d), loop = [x, ...p.slice(i + 1, j + 1)], rest = [...p.slice(0, i + 1), x, ...p.slice(j + 1)]
+      p = Math.abs(signed(loop)) > Math.abs(signed(rest)) ? loop : rest
+      continue search
+    }
+    return p
+  }
+}
+
+/** Drops points that lie within `slack` of the line between their neighbours. */
+export function simplify(p: P[], slack: number): P[] {
+  if (p.length < 3) return p
+  const a = p[0], b = p[p.length - 1], len = Math.hypot(b[0] - a[0], b[1] - a[1])
+  let far = 0, at = 0
+  for (let i = 1; i < p.length - 1; i++) {
+    const d = len ? Math.abs(turn(a, b, p[i])) / len : Math.hypot(p[i][0] - a[0], p[i][1] - a[1])
+    if (d > far) { far = d; at = i }
+  }
+  return far <= slack ? [a, b] : [...simplify(p.slice(0, at + 1), slack).slice(0, -1), ...simplify(p.slice(at), slack)]
+}
+
+/** From a finger's path on the screen to at most 80 corners. */
+export function outline(path: P[]): P[] {
+  let p = path, slack = 2
+  do { p = uncross(simplify(path, slack)); slack *= 1.5 } while (p.length > 80)
+  return p
+}
+
+/** Size in square metres, and the circle around it (the database works these out in the same way). */
+export function measure(area: Area) {
+  const lngs = area.map((p) => p[0]), lats = area.map((p) => p[1])
+  const lng = (Math.min(...lngs) + Math.max(...lngs)) / 2, lat = (Math.min(...lats) + Math.max(...lats)) / 2, wide = M * Math.cos((lat * Math.PI) / 180)
+  const flat = area.map(([x, y]): P => [(x - lng) * wide, (y - lat) * M])
+  return { lat, lng, r: Math.ceil(Math.max(...flat.map(([x, y]) => Math.hypot(x, y)))), size: Math.abs(signed(flat)) }
+}
+
+/** The part of the drawn area that is inside the circle. `ring` runs clockwise. */
+export function clip(area: Area, ring: Spot[]): Area {
+  let out: P[] = area
+  for (let i = 0; i < ring.length - 1 && out.length; i++) {
+    const c = ring[i], d = ring[i + 1], from = out
+    out = []
+    from.forEach((b, k) => {
+      const a = from[(k + from.length - 1) % from.length], wasIn = turn(c, d, a) <= 0, isIn = turn(c, d, b) <= 0
+      if (wasIn !== isIn) out.push(cut(a, b, c, d))
+      if (isIn) out.push(b)
+    })
+  }
+  return out as Area
+}

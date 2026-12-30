@@ -15,7 +15,7 @@ a zone. Every few minutes runners are pinged on the map. Caught runners become h
 ## Rules
 - Lobby -> head start -> active -> ended. During the head start, hunters see no runners. The first ping is when hunters are released.
 - A runner sees hunters only if "ping hunters too" is on. Runners see each other only if that setting is on.
-- Catch check: `confirm` (runner confirms, accepted automatically after 60 s), `code` (hunter types the 4-digit code on the runner's
+- Catch check: `confirm` (hunter and runner both confirm; either can report it, no answer never counts), `code` (hunter types the 4-digit code on the runner's
   screen, 3 wrong tries locks for 60 s) or `instant`.
 - Leaving the zone: warning, then after the grace time: shown live, becomes caught, or nothing.
 - `last_runner` ends when one runner is left (if it began with only one, it plays to the timer). `survivors` ends at the timer.

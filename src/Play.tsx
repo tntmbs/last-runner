@@ -30,7 +30,7 @@ export function Play({ game, onGame, fix, problem, offline, skew, leave }: {
   const [target, setTarget] = useState(''), [code, setCode] = useState(''), [toast, setToast] = useState('')
   const { busy, error, run, setError } = useAction()
   const now = Date.now() + skew, { me } = game, host = game.host === me.id, g = { p_game: game.id }
-  const runners = game.players.filter((p) => p.role === 'runner' && !p.left), hunting = game.status === 'active'
+  const runners = game.players.filter((p) => p.role === 'runner' && !p.left), hunters = game.players.filter((p) => p.role === 'hunter' && !p.left), hunting = game.status === 'active'
 
   useEffect(() => { const t = setInterval(() => tick((n) => n + 1), 500); return () => clearInterval(t) }, [])
   useEffect(keepAwake, [])
@@ -38,7 +38,8 @@ export function Play({ game, onGame, fix, problem, offline, skew, leave }: {
   const located = !!(fix || problem)
   useEffect(() => { if (located) void askToNotify() }, [located])
 
-  const lastEvent = useRef(game.events.at(-1)?.id ?? 0), role = useRef(me.role), was = useRef({ outside: false, claim: 0 }), hide = useRef(0)
+  const claimed = game.claim_on_me ? `${game.claim_on_me.by} says ${game.claim_on_me.by_runner ? 'you caught them' : 'they caught you'}` : ''
+  const lastEvent = useRef(game.events.at(-1)?.id ?? 0), role = useRef(me.role), was = useRef({ outside: false, claim: 0, mine: game.my_claim?.status }), hide = useRef(0)
   const say = (m: string) => { setToast(m); clearTimeout(hide.current); hide.current = window.setTimeout(() => setToast(''), 5000) }
   useEffect(() => {
     const fresh = game.events.filter((e) => e.id > lastEvent.current)
@@ -51,8 +52,10 @@ export function Play({ game, onGame, fix, problem, offline, skew, leave }: {
     }
     if (said) { say(said); alertPlayer(fresh.some((e) => e.kind === 'ping') && me.role === 'runner' ? 'danger' : 'ping', said) }
     if (me.outside_since && !was.current.outside) alertPlayer('danger', 'You’re outside the zone. Get back in!')
-    if (game.claim_on_me && was.current.claim !== game.claim_on_me.id) alertPlayer('danger', `${game.claim_on_me.by} says they caught you`)
-    was.current = { outside: !!me.outside_since, claim: game.claim_on_me?.id ?? was.current.claim }
+    if (game.claim_on_me && was.current.claim !== game.claim_on_me.id) alertPlayer('danger', claimed)
+    if (was.current.mine === 'pending' && game.my_claim?.status === 'denied') say(`${game.my_claim.who} said no, so it doesn’t count`)
+    if (was.current.mine === 'pending' && game.my_claim?.status === 'expired') say(`${game.my_claim.who} didn’t answer, so it doesn’t count`)
+    was.current = { outside: !!me.outside_since, claim: game.claim_on_me?.id ?? was.current.claim, mine: game.my_claim?.status }
   }, [game])
 
   const act = (fn: string, args: object = {}) => run(async () => {
@@ -85,22 +88,26 @@ export function Play({ game, onGame, fix, problem, offline, skew, leave }: {
     </div>
     <div class="deck">
       {me.catch_code && <p class="my-code">Your catch code <b>{me.catch_code}</b><small>Show it only when you’re tagged</small></p>}
-      {game.my_claim?.status === 'pending' && me.role === 'hunter' && <p class="note">Waiting for {game.my_claim.who} to confirm</p>}
+      {game.my_claim?.status === 'pending' && <p class="note">Waiting for {game.my_claim.who} to confirm</p>}
       {me.role === 'hunter' && <button class="main" disabled={!hunting || game.my_claim?.status === 'pending'} onClick={() => open('catch')}>I caught someone</button>}
-      {me.role === 'runner' && <button class="plain solid" onClick={() => open('caught')}>I’ve been caught</button>}
+      {me.role === 'runner' && <button class="plain solid" disabled={check === 'confirm' && !hunting} onClick={() => open('caught')}>I’ve been caught</button>}
       {!isApp && <small class="aside">Keep this page open with the screen on</small>}
     </div>
 
-    {game.claim_on_me && <Sheet title={`${game.claim_on_me.by} says they caught you`}>
-      <p>Did they tag you? If you don’t answer, it counts as a catch in {clock(when(game.claim_on_me.at) + 60000 - now)}.</p><Problem>{error}</Problem>
-      <div class="pair"><button class="plain" disabled={busy} onClick={() => act('answer_catch', { p_claim: game.claim_on_me!.id, p_yes: false })}>No, they didn’t</button>
-        <button class="main" disabled={busy} onClick={() => act('answer_catch', { p_claim: game.claim_on_me!.id, p_yes: true })}>Yes, I’m caught</button></div></Sheet>}
+    {game.claim_on_me && <Sheet title={claimed}>
+      <p>{game.claim_on_me.by_runner ? 'Did you tag them?' : 'Did they tag you?'} It only counts if you both confirm.</p><Problem>{error}</Problem>
+      <div class="pair"><button class="plain" disabled={busy} onClick={() => act('answer_catch', { p_claim: game.claim_on_me!.id, p_yes: false })}>{game.claim_on_me.by_runner ? 'No, I didn’t' : 'No, they didn’t'}</button>
+        <button class="main" disabled={busy} onClick={() => act('answer_catch', { p_claim: game.claim_on_me!.id, p_yes: true })}>{game.claim_on_me.by_runner ? 'Yes, I caught them' : 'Yes, I’m caught'}</button></div></Sheet>}
     {sheet === 'catch' && <Sheet title="Who did you catch?" onClose={() => setSheet(null)}>
       <div class="choices tall">{runners.map((p) => <label key={p.id}><input type="radio" name="who" checked={target === p.id} onChange={() => setTarget(p.id)} /><span>{p.nickname}</span></label>)}</div>
       {check === 'code' && <label>Code on their screen<input class="digits" inputMode="numeric" maxLength={4} value={code} onInput={(e) => setCode(e.currentTarget.value.replace(/\D/g, ''))} /></label>}
       <Problem>{error}</Problem>
       <button class="main" disabled={busy || !target || (check === 'code' && code.length < 4)} onClick={() => act('claim_catch', { p_runner: target, p_code: check === 'code' ? code : null })}>{check === 'confirm' ? 'Ask them to confirm' : 'Catch'}</button></Sheet>}
-    {sheet === 'caught' && <Sheet title="Have you been caught?" onClose={() => setSheet(null)}>
+    {sheet === 'caught' && check === 'confirm' && <Sheet title="Who caught you?" onClose={() => setSheet(null)}>
+      <div class="choices tall">{hunters.map((p) => <label key={p.id}><input type="radio" name="by" checked={target === p.id} onChange={() => setTarget(p.id)} /><span>{p.nickname}</span></label>)}</div>
+      <p>It counts once they confirm it.</p><Problem>{error}</Problem>
+      <button class="main" disabled={busy || !hunters.some((p) => p.id === target)} onClick={() => act('give_up', { p_hunter: target })}>Ask them to confirm</button></Sheet>}
+    {sheet === 'caught' && check !== 'confirm' && <Sheet title="Have you been caught?" onClose={() => setSheet(null)}>
       <p>{game.settings.caught === 'hunter' ? 'You’ll join the hunters straight away.' : 'You’ll be out of the game.'}</p><Problem>{error}</Problem>
       <div class="pair"><button class="plain" onClick={() => setSheet(null)}>Keep running</button><button class="main" disabled={busy} onClick={() => act('give_up')}>Yes, I’m caught</button></div></Sheet>}
     {sheet === 'players' && <Sheet title="Players" onClose={() => setSheet(null)}>

@@ -1,6 +1,7 @@
 import { useState } from 'preact/hooks'
 import { call, SITE_URL, supabase } from './api'
 import { Problem, useAction } from './ui'
+import { Update } from './Update'
 
 const friendly = (m: string) =>
   /invalid login/i.test(m) ? 'That email and password don’t match.'
@@ -70,6 +71,7 @@ export function Account({ nickname, onNickname, back }: { nickname: string; onNi
       <button class="main" disabled={busy || !name.trim() || name === nickname}>{saved ? 'Saved' : 'Save nickname'}</button>
     </form>
     <Problem>{error}</Problem>
+    <Update always />
     <button class="plain" onClick={() => supabase.auth.signOut({ scope: 'local' })}>Log out</button>
     {sure
       ? <div class="card"><p>This deletes your account and removes you from every game. It can’t be undone.</p>

@@ -22,6 +22,8 @@ create table if not exists app.games (
   first_runners int not null default 0,
   winner text, winners uuid[] not null default '{}'
 );
+-- The drawn play area in metres from lat/lng; null when the zone is a circle.
+alter table app.games add column if not exists area polygon;
 create table if not exists app.players (
   game_id uuid not null references app.games(id) on delete cascade,
   user_id uuid not null references auth.users(id) on delete cascade,
@@ -46,6 +48,10 @@ create table if not exists app.claims (
   created_at timestamptz not null
 );
 create index if not exists claims_game on app.claims(game_id);
+-- Who reported the catch. The other one has to confirm it.
+alter table app.claims add column if not exists by_runner boolean not null default false;
+alter table app.claims drop constraint if exists claims_status_check;
+alter table app.claims add constraint claims_status_check check (status in ('pending','accepted','denied','cancelled','expired'));
 create table if not exists app.events (
   id bigint generated always as identity primary key,
   game_id uuid not null references app.games(id) on delete cascade,
@@ -95,9 +101,9 @@ begin
     'move_centre', app.flag(s,'move_centre',true),
     'outside', app.pick(s,'outside','{reveal,caught,none}'),
     'outside_grace_s', app.num(s,'outside_grace_s',30,5,600),
-    'max_players', app.num(s,'max_players',20,2,50),
+    'max_players', case when app.num(s,'max_players',20,0,100000) = 0 then 0 else app.num(s,'max_players',20,2,100000) end, -- 0: no limit
     'hunters', app.pick(s,'hunters','{half,count}'),
-    'hunter_count', app.num(s,'hunter_count',1,1,49),
+    'hunter_count', app.num(s,'hunter_count',1,1,100000),
     'roles', app.pick(s,'roles','{random,pick}'),
     'head_start_s', app.num(s,'head_start_s',120,0,3600),
     'duration_min', dur,
@@ -108,6 +114,38 @@ begin
     'caught', app.pick(s,'caught','{hunter,out}'),
     'catch_check', app.pick(s,'catch_check','{confirm,code,instant}'),
     'win', app.pick(s,'win','{last_runner,survivors}'));
+end $$;
+
+-- A place in metres east and north of the game's centre.
+create or replace function app.xy(c_lat float8, c_lng float8, lat float8, lng float8) returns point language sql immutable as $$
+  select point(radians(lng - c_lng) * 6371000 * cos(radians(c_lat)), radians(lat - c_lat) * 6371000)
+$$;
+
+-- Clean settings plus where to play. With a drawn area (settings.area, a list of [lng, lat]) the circle around it becomes the first zone.
+create or replace function app.place(s jsonb, lat float8, lng float8, out settings jsonb, out c_lat float8, out c_lng float8, out area polygon)
+language plpgsql immutable as $$
+declare pts jsonb; r float8;
+begin
+  settings := app.clean_settings(s); c_lat := lat; c_lng := lng;
+  if jsonb_typeof(s) is distinct from 'object' or jsonb_typeof(s->'area') is distinct from 'array' then
+    perform app.check_centre(lat, lng); return;
+  end if;
+  pts := s->'area';
+  if jsonb_array_length(pts) not between 3 and 100 or exists (select 1 from jsonb_array_elements(pts) e
+      where jsonb_typeof(e) <> 'array' or jsonb_typeof(e->0) is distinct from 'number' or jsonb_typeof(e->1) is distinct from 'number') then
+    raise exception 'Draw your area on the map again';
+  end if;
+  if exists (select 1 from jsonb_array_elements(pts) e where abs((e->>0)::numeric) > 180 or abs((e->>1)::numeric) > 85) then
+    raise exception 'Draw your area on the map again';
+  end if;
+  select (min((e->>1)::float8) + max((e->>1)::float8)) / 2, (min((e->>0)::float8) + max((e->>0)::float8)) / 2 into c_lat, c_lng from jsonb_array_elements(pts) e;
+  select max(app.xy(c_lat, c_lng, (e->>1)::float8, (e->>0)::float8) <-> point(0, 0)),
+      ('(' || string_agg(app.xy(c_lat, c_lng, (e->>1)::float8, (e->>0)::float8)::text, ',' order by i) || ')')::polygon
+    into r, area from jsonb_array_elements(pts) with ordinality x(e, i);
+  if r > 10000 then raise exception 'That area is too big. Draw a smaller one'; end if;
+  if area(area::path) < 1000 then raise exception 'That area is too small. Draw a bigger one'; end if;
+  settings := app.clean_settings(s || jsonb_build_object('radius_m', ceil(r) + 1))
+    || jsonb_build_object('area', (select jsonb_agg(jsonb_build_array(round((e->>0)::numeric, 6), round((e->>1)::numeric, 6)) order by i) from jsonb_array_elements(pts) with ordinality x(e, i)));
 end $$;
 
 -- The signed-in player; creates the profile the first time.
@@ -184,7 +222,7 @@ end $$;
 
 -- Brings a game up to date. Any player's sync does this, so no background job is needed.
 create or replace function app.advance(gid uuid) returns app.games language plpgsql as $$
-declare g app.games; t timestamptz := app.clock(); n int; z jsonb; p app.players; c app.claims; runners int; hunters int;
+declare g app.games; t timestamptz := app.clock(); n int; z jsonb; p app.players; runners int; hunters int;
 begin
   select * into g from app.games where id = gid for update;
   if g.status not in ('headstart','active') then return g; end if;
@@ -206,7 +244,8 @@ begin
 
     z := app.zone(g, app.progress(g, t, false));
     for p in select * from app.players where game_id = gid and role <> 'out' and not has_left and lat is not null loop
-      if app.dist(p.lat, p.lng, (z->>'lat')::float8, (z->>'lng')::float8) - least(coalesce(p.acc, 0), 30) > (z->>'r')::float8 then
+      if greatest(app.dist(p.lat, p.lng, (z->>'lat')::float8, (z->>'lng')::float8) - (z->>'r')::float8,
+                  coalesce(app.xy(g.lat, g.lng, p.lat, p.lng) <-> g.area, 0)) > least(coalesce(p.acc, 0), 30) then
         if p.outside_since is null then
           update app.players set outside_since = t where game_id = gid and user_id = p.user_id;
         elsif p.role = 'runner' and g.settings->>'outside' = 'caught'
@@ -219,9 +258,8 @@ begin
     end loop;
   end if;
 
-  for c in select * from app.claims where game_id = gid and status = 'pending' and t - created_at >= interval '60 seconds' loop
-    perform app.catch_runner(g, c.runner, c.hunter, 'caught');
-  end loop;
+  -- A catch counts only when both confirm it, so silence never does. After two minutes it can be reported again.
+  update app.claims set status = 'expired' where game_id = gid and status = 'pending' and t - created_at >= interval '2 minutes';
 
   select count(*) filter (where role = 'runner'), count(*) filter (where role = 'hunter') into runners, hunters
     from app.players where game_id = gid and not has_left;
@@ -250,12 +288,12 @@ begin
     'me', jsonb_build_object('id', uid, 'role', me.role, 'outside_since', me.outside_since,
       'catch_code', case when playing and me.role = 'runner' and s->>'catch_check' = 'code' then me.catch_code end,
       'code_locked_until', case when me.code_locked_until > t then me.code_locked_until end),
-    'claim_on_me', (select jsonb_build_object('id', c.id, 'by', p.nickname, 'at', c.created_at) from app.claims c
-      join app.players p on p.game_id = c.game_id and p.user_id = c.hunter
-      where c.game_id = g.id and c.runner = uid and c.status = 'pending' order by c.id limit 1),
+    'claim_on_me', (select jsonb_build_object('id', c.id, 'by', p.nickname, 'at', c.created_at, 'by_runner', c.by_runner) from app.claims c
+      join app.players p on p.game_id = c.game_id and p.user_id = case when c.by_runner then c.runner else c.hunter end
+      where c.game_id = g.id and uid = case when c.by_runner then c.hunter else c.runner end and c.status = 'pending' order by c.id limit 1),
     'my_claim', (select jsonb_build_object('id', c.id, 'who', p.nickname, 'status', c.status) from app.claims c
-      join app.players p on p.game_id = c.game_id and p.user_id = c.runner
-      where c.game_id = g.id and c.hunter = uid order by c.id desc limit 1),
+      join app.players p on p.game_id = c.game_id and p.user_id = case when c.by_runner then c.hunter else c.runner end
+      where c.game_id = g.id and uid = case when c.by_runner then c.runner else c.hunter end order by c.id desc limit 1),
     'players', (select jsonb_agg(jsonb_build_object(
         'id', p.user_id, 'nickname', p.nickname, 'role', p.role, 'picked', p.picked, 'left', p.has_left,
         'online', coalesce(t - p.seen_at < interval '30 seconds', false),
@@ -321,9 +359,9 @@ $$;
 
 create or replace function public.create_game(p_name text, p_settings jsonb, p_lat float8, p_lng float8) returns jsonb
 language plpgsql security definer set search_path = app, pg_temp as $$
-declare me profiles := app.me(); g games; c text; i int; abc text := 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+declare me profiles := app.me(); g games; c text; i int; abc text := 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'; w record;
 begin
-  perform app.check_centre(p_lat, p_lng);
+  w := app.place(p_settings, p_lat, p_lng);
   delete from games where created_at < app.clock() - interval '7 days';
   update players set lat = null, lng = null, acc = null, pos_at = null, ping_lat = null, ping_lng = null, pinged_at = null
     where lat is not null and game_id in (select id from games where ends_at < app.clock() - interval '1 hour');
@@ -335,8 +373,8 @@ begin
     for i in 1..5 loop c := c || substr(abc, 1 + floor(random() * length(abc))::int, 1); end loop;
     exit when not exists (select 1 from games where code = c);
   end loop;
-  insert into games(code, name, host, settings, lat, lng, created_at)
-    values (c, coalesce(nullif(left(trim(p_name), 40), ''), left(me.nickname || '''s game', 40)), me.id, app.clean_settings(p_settings), p_lat, p_lng, app.clock())
+  insert into games(code, name, host, settings, lat, lng, area, created_at)
+    values (c, coalesce(nullif(left(trim(p_name), 40), ''), left(me.nickname || '''s game', 40)), me.id, w.settings, w.c_lat, w.c_lng, w.area, app.clock())
     returning * into g;
   insert into players(game_id, user_id, nickname, joined_at, seen_at) values (g.id, me.id, me.nickname, app.clock(), app.clock());
   return app.view(g, me.id);
@@ -344,11 +382,11 @@ end $$;
 
 create or replace function public.update_game(p_game uuid, p_name text, p_settings jsonb, p_lat float8, p_lng float8) returns jsonb
 language plpgsql security definer set search_path = app, pg_temp as $$
-declare g games := app.enter(p_game, true);
+declare g games := app.enter(p_game, true); w record;
 begin
-  perform app.check_centre(p_lat, p_lng);
+  w := app.place(p_settings, p_lat, p_lng);
   if g.status <> 'lobby' then raise exception 'The game has already started'; end if;
-  update games set name = coalesce(nullif(left(trim(p_name), 40), ''), name), settings = app.clean_settings(p_settings), lat = p_lat, lng = p_lng
+  update games set name = coalesce(nullif(left(trim(p_name), 40), ''), name), settings = w.settings, lat = w.c_lat, lng = w.c_lng, area = w.area
     where id = p_game returning * into g;
   return app.view(g, auth.uid());
 end $$;
@@ -361,7 +399,7 @@ begin
   select * into old from players where game_id = g.id and user_id = me.id;
   if found and not old.has_left then return app.view(app.advance(g.id), me.id); end if;
   if g.status <> 'lobby' then raise exception 'That game has already started'; end if;
-  if (select count(*) from players where game_id = g.id and not has_left) >= (g.settings->>'max_players')::int then raise exception 'That game is full'; end if;
+  if (g.settings->>'max_players')::int > 0 and (select count(*) from players where game_id = g.id and not has_left) >= (g.settings->>'max_players')::int then raise exception 'That game is full'; end if;
   insert into players(game_id, user_id, nickname, joined_at, seen_at) values (g.id, me.id, me.nickname, app.clock(), app.clock())
     on conflict (game_id, user_id) do update set has_left = false, nickname = excluded.nickname, joined_at = excluded.joined_at, seen_at = excluded.seen_at;
   return app.view(g, me.id);
@@ -405,7 +443,7 @@ begin
 end $$;
 
 create or replace function public.start_game(p_game uuid) returns jsonb language plpgsql security definer set search_path = app, pg_temp as $$
-declare g games := app.enter(p_game, true); s jsonb := g.settings; t timestamptz := app.clock(); n int; h int; far float8; ang float8;
+declare g games := app.enter(p_game, true); s jsonb := g.settings; t timestamptz := app.clock(); n int; h int; far float8; ang float8; goal point; try point; room float8; best float8 := -1; small float8 := (g.settings->>'final_radius_m')::float8;
 begin
   if g.status <> 'lobby' then raise exception 'The game has already started'; end if;
   select count(*) into n from players where game_id = p_game and not has_left;
@@ -425,12 +463,24 @@ begin
   far := case when (s->>'move_centre')::boolean and s->>'shrink' <> 'off'
     then ((s->>'radius_m')::float8 - (s->>'final_radius_m')::float8) * 0.8 * sqrt(random()) else 0 end;
   ang := random() * 2 * pi();
+  goal := point(far * sin(ang), far * cos(ang));
+  if g.area is not null then
+    -- End somewhere inside the drawn area with room for the last circle, or as much room as there is.
+    for i in 0..400 loop
+      try := case when i = 0 and not (s->>'move_centre')::boolean then point(0, 0)
+        else point((random() * 2 - 1) * (s->>'radius_m')::float8, (random() * 2 - 1) * (s->>'radius_m')::float8) end;
+      continue when not g.area @> try;
+      room := try <-> g.area::path;
+      if room > best then goal := try; best := room; end if;
+      exit when room >= small;
+    end loop;
+  end if;
   update games set status = 'headstart', started_at = t,
       release_at = t + make_interval(secs => (s->>'head_start_s')::int),
       ends_at = t + make_interval(secs => (s->>'head_start_s')::int, mins => (s->>'duration_min')::int),
       last_ping = -1, first_runners = n - h, winner = null, winners = '{}', ended_at = null,
-      final_lat = g.lat + degrees(far * cos(ang) / 6371000),
-      final_lng = g.lng + degrees(far * sin(ang) / (6371000 * cos(radians(g.lat))))
+      final_lat = g.lat + degrees(goal[1] / 6371000),
+      final_lng = g.lng + degrees(goal[0] / (6371000 * cos(radians(g.lat))))
     where id = p_game;
   perform app.log(p_game, 'started');
   return app.view(app.advance(p_game), auth.uid());
@@ -459,8 +509,12 @@ begin
       err := 'Wrong code';
     end if;
   else
-    if exists (select 1 from claims where game_id = p_game and hunter = uid and status = 'pending') then raise exception 'Wait for the answer to your last catch'; end if;
-    if exists (select 1 from claims where game_id = p_game and hunter = uid and runner = p_runner and status = 'denied' and created_at > t - interval '30 seconds') then
+    if exists (select 1 from claims where game_id = p_game and hunter = uid and runner = p_runner and by_runner and status = 'pending') then
+      perform app.catch_runner(g, p_runner, uid, 'caught'); -- the runner had reported it already
+      return app.view(app.advance(p_game), uid);
+    end if;
+    if exists (select 1 from claims where game_id = p_game and hunter = uid and not by_runner and status = 'pending') then raise exception 'Wait for the answer to your last catch'; end if;
+    if exists (select 1 from claims where game_id = p_game and hunter = uid and runner = p_runner and not by_runner and status = 'denied' and created_at > t - interval '30 seconds') then
       raise exception 'They said no. Wait a moment before trying again';
     end if;
     insert into claims(game_id, hunter, runner, created_at) values (p_game, uid, p_runner, t);
@@ -472,20 +526,35 @@ create or replace function public.answer_catch(p_game uuid, p_claim bigint, p_ye
 language plpgsql security definer set search_path = app, pg_temp as $$
 declare g games := app.enter(p_game); c claims; uid uuid := auth.uid();
 begin
-  select * into c from claims where id = p_claim and game_id = p_game and runner = uid and status = 'pending';
+  select * into c from claims where id = p_claim and game_id = p_game and uid = case when by_runner then hunter else runner end and status = 'pending';
   if found then
-    if p_yes then perform app.catch_runner(g, uid, c.hunter, 'caught');
+    if p_yes then perform app.catch_runner(g, c.runner, c.hunter, 'caught');
     else update claims set status = 'denied' where id = c.id; end if;
   end if;
   return app.view(app.advance(p_game), uid);
 end $$;
 
--- "I've been caught": the runner reports it themselves.
-create or replace function public.give_up(p_game uuid) returns jsonb language plpgsql security definer set search_path = app, pg_temp as $$
-declare g games := app.enter(p_game);
+-- "I've been caught": reported by the runner. When catches need confirming, the hunter they name has to agree.
+drop function if exists public.give_up(uuid);
+create or replace function public.give_up(p_game uuid, p_hunter uuid default null) returns jsonb language plpgsql security definer set search_path = app, pg_temp as $$
+declare g games := app.enter(p_game); uid uuid := auth.uid();
 begin
-  if g.status in ('headstart','active') then perform app.catch_runner(g, auth.uid(), null, 'gave_up'); end if;
-  return app.view(app.advance(p_game), auth.uid());
+  if g.settings->>'catch_check' <> 'confirm' then
+    if g.status in ('headstart','active') then perform app.catch_runner(g, uid, null, 'gave_up'); end if;
+    return app.view(app.advance(p_game), uid);
+  end if;
+  if g.status <> 'active' then raise exception 'The hunt is not on right now'; end if;
+  if not exists (select 1 from players where game_id = p_game and user_id = uid and role = 'runner') then raise exception 'You are not a runner any more'; end if;
+  if p_hunter is null or not exists (select 1 from players where game_id = p_game and user_id = p_hunter and role = 'hunter' and not has_left) then
+    raise exception 'Choose the hunter who caught you';
+  end if;
+  if exists (select 1 from claims where game_id = p_game and runner = uid and hunter = p_hunter and not by_runner and status = 'pending') then
+    perform app.catch_runner(g, uid, p_hunter, 'caught'); -- the hunter had reported it already
+  else
+    update claims set status = 'cancelled' where game_id = p_game and runner = uid and by_runner and status = 'pending';
+    insert into claims(game_id, hunter, runner, by_runner, created_at) values (p_game, p_hunter, uid, true, app.clock());
+  end if;
+  return app.view(app.advance(p_game), uid);
 end $$;
 
 create or replace function app.remove_player(g app.games, uid uuid) returns void language plpgsql as $$
@@ -550,7 +619,7 @@ revoke all on all functions in schema app from public, anon, authenticated;
 do $$ declare f text; begin
   foreach f in array array['my_profile()','set_nickname(text)','my_games()','create_game(text,jsonb,float8,float8)',
     'update_game(uuid,text,jsonb,float8,float8)','join_game(text)','sync(uuid,float8,float8,float8)','pick_role(uuid,uuid,text)',
-    'start_game(uuid)','claim_catch(uuid,uuid,text)','answer_catch(uuid,bigint,boolean)','give_up(uuid)','leave_game(uuid)',
+    'start_game(uuid)','claim_catch(uuid,uuid,text)','answer_catch(uuid,bigint,boolean)','give_up(uuid,uuid)','leave_game(uuid)',
     'kick_player(uuid,uuid)','end_game(uuid)','rematch(uuid)','delete_account()'] loop
     execute format('revoke all on function public.%s from public, anon', f);
     execute format('grant execute on function public.%s to authenticated', f);

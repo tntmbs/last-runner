@@ -21,7 +21,7 @@ export function Lobby({ game, onGame, leave }: { game: Game; onGame: (g: Game) =
       {qr && <img src={qr} alt={`QR code to join game ${game.code}`} width={132} height={132} />}
       <div><span>Game code</span><strong class="code">{game.code}</strong><button class="plain" onClick={() => run(share)}>{copied ? 'Copied' : 'Invite friends'}</button></div>
     </section>
-    <section class="group"><h2>Players <span class="count">{game.players.length} of {String(game.settings.max_players)}</span></h2>
+    <section class="group"><h2>Players <span class="count">{game.players.length}{game.settings.max_players ? ` of ${game.settings.max_players}` : ''}</span></h2>
       <ul class="people">{game.players.map((p) => <li key={p.id}>
         <span class={`dot ${p.online ? 'on' : ''}`} title={p.online ? 'Here' : 'Away'} /><b>{p.nickname}</b>{p.id === game.host && <em>Host</em>}
         {picking && (host

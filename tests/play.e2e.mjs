@@ -1,13 +1,13 @@
 // Plays a whole game with four simulated phones. Needs `npm run dev:backend` and `npm run dev`, or pass a site address.
-// node tests/play.e2e.mjs [site] [screenshot folder]
+// node tests/play.e2e.mjs [site] [screenshot folder] [circle]   (draws the play area unless "circle" is given)
 import { chromium } from 'playwright-core'
 import { mkdirSync } from 'node:fs'
 import assert from 'node:assert/strict'
 
-const site = process.argv[2] ?? 'http://localhost:5199/', shots = process.argv[3] ?? 'shots'
+const site = process.argv[2] ?? 'http://localhost:5199/', shots = process.argv[3] ?? 'shots', circle = process.argv[4] === 'circle'
 mkdirSync(shots, { recursive: true })
 const browser = await chromium.launch({ channel: 'chrome', args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] })
-const run = Date.now().toString(36), started = Date.now(), problems = []
+const run = Date.now().toString(36) + Math.random().toString(36).slice(2, 6), started = Date.now(), problems = []
 const step = (m) => console.log(`${((Date.now() - started) / 1000).toFixed(1)}s ${m}`)
 const north = (m) => ({ latitude: 32.0853 + m / 111195, longitude: 34.7818, accuracy: 6 })
 const phones = await Promise.all(['Noa', 'Amit', 'Dana', 'Yoav'].map(async (name, i) => {
@@ -39,6 +39,20 @@ try {
   await host.page.getByLabel('Game name').fill('Friday night')
   await slide('Head start for runners', 20); await slide('Head start for runners', 1, 'ArrowRight')
   await slide('Runners pinged every', 20); await slide('Starts shrinking after', 20)
+  const most = host.page.getByLabel('Most players allowed, type a number')
+  await most.fill('37'); await most.blur(); assert.equal(await most.inputValue(), '37')
+  if (!circle) {
+    await most.fill(''); await most.blur(); assert.equal(await host.page.getByRole('slider', { name: 'Most players allowed' }).getAttribute('aria-valuetext'), 'Unlimited')
+    await host.page.getByText('Draw it').click()
+    await host.page.getByRole('button', { name: 'Create game' }).click(); await host.page.getByText('Draw your area on the map first.').waitFor()
+    await host.page.locator('.picker').scrollIntoViewIfNeeded(); await host.page.waitForTimeout(2500)
+    await host.page.getByRole('button', { name: 'Start drawing' }).click()
+    const b = await host.page.locator('.picker').boundingBox(), x = b.x + b.width / 2, y = b.y + b.height / 2
+    await host.page.mouse.move(x - 90, y + 70); await host.page.mouse.down()
+    for (const [dx, dy] of [[-110, -60], [-40, -120], [30, -100], [120, -110], [100, 0], [30, 40], [40, 110], [-60, 100], [-95, 60]]) await host.page.mouse.move(x + dx, y + dy, { steps: 6 })
+    await host.page.screenshot({ path: `${shots}/2-drawing.png` }); await host.page.mouse.up()
+    await host.page.getByText('Your area is about').waitFor(); await host.page.getByRole('button', { name: 'Draw again' }).waitFor(); step('area drawn')
+  }
   await host.page.waitForTimeout(2500); await host.page.evaluate(() => scrollTo(0, 0)); await host.shot('2-settings')
   await host.page.screenshot({ path: `${shots}/2-settings-full.png`, fullPage: true })
   await host.page.getByRole('button', { name: 'Create game' }).click()
@@ -49,7 +63,7 @@ try {
     else { await p.page.goto(`${site}#/join/${code}`); await signUp(p) }
     await p.page.getByText('Waiting for the host to start').waitFor()
   }))
-  await host.page.getByText('4 of 20').waitFor(); await host.shot('3-lobby'); step('everyone joined')
+  await host.page.getByText(circle ? '4 of 37' : 'Players 4').waitFor(); await host.shot('3-lobby'); step('everyone joined')
   await host.page.getByRole('button', { name: 'Start game' }).click()
   await Promise.all(phones.map(async (p) => { p.role = (await p.page.locator('.badge').first().textContent()).trim() }))
   const hunters = phones.filter((p) => p.role === 'Hunter'), runners = phones.filter((p) => p.role === 'Runner')
@@ -64,10 +78,17 @@ try {
   await r1.ctx.setGeolocation(north(900)); await r1.page.getByText('Outside the zone').waitFor({ timeout: 12000 }); await r1.shot('7-outside'); step('outside warning')
   await r1.ctx.setGeolocation(north(60)); await r1.page.getByText('Outside the zone').waitFor({ state: 'detached', timeout: 12000 }); step('back inside')
 
-  await h.page.getByRole('button', { name: 'I caught someone' }).click(); await h.page.getByText(r1.name, { exact: true }).last().click(); await h.shot('8-catch')
-  await h.page.getByRole('button', { name: 'Ask them to confirm' }).click()
-  await r1.page.getByText(`${h.name} says they caught you`).first().waitFor(); await r1.shot('9-confirm')
-  await r1.page.getByRole('dialog').getByRole('button', { name: 'Yes, I’m caught' }).click(); step('caught')
+  if (circle) { // the runner reports it, the hunter confirms
+    await r1.page.getByRole('button', { name: 'I’ve been caught' }).click(); await r1.page.getByText(h.name, { exact: true }).last().click(); await r1.shot('8-caught')
+    await r1.page.getByRole('button', { name: 'Ask them to confirm' }).click(); await r1.page.getByText(`Waiting for ${h.name} to confirm`).waitFor()
+    await h.page.getByText(`${r1.name} says you caught them`).first().waitFor(); await h.shot('9-confirm')
+    await h.page.getByRole('dialog').getByRole('button', { name: 'Yes, I caught them' }).click(); step('caught')
+  } else {
+    await h.page.getByRole('button', { name: 'I caught someone' }).click(); await h.page.getByText(r1.name, { exact: true }).last().click(); await h.shot('8-catch')
+    await h.page.getByRole('button', { name: 'Ask them to confirm' }).click()
+    await r1.page.getByText(`${h.name} says they caught you`).first().waitFor(); await r1.shot('9-confirm')
+    await r1.page.getByRole('dialog').getByRole('button', { name: 'Yes, I’m caught' }).click(); step('caught')
+  }
   await Promise.all(phones.map((p) => p.page.getByRole('heading', { name: `${r2.name} wins` }).waitFor()))
   await r2.shot('10-win'); step(`${r2.name} wins on every phone`)
   await host.page.getByRole('button', { name: 'Play again' }).click(); await friends[0].page.getByText('Waiting for the host to start').waitFor(); step('rematch lobby')

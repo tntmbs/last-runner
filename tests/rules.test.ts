@@ -42,6 +42,11 @@ describe('settings', () => {
   it('accepts settings that are not an object', async () => {
     expect((await call(0, 'create_game', { p_name: 'a', p_settings: [1], p_lat: 1, p_lng: 1 })).settings.radius_m).toBe(500)
   })
+  it('takes any number of players, or no limit', async () => {
+    const most = async (n: unknown) => (await call(0, 'create_game', { p_name: 'a', p_settings: { max_players: n }, p_lat: 1, p_lng: 1 })).settings.max_players
+    expect([await most(137), await most(0), await most(1), await most(-4), await most(undefined)]).toEqual([137, 0, 2, 0, 20])
+    await game(6, { max_players: 0 })
+  })
   it('refuses a bad centre', async () => { await expect(call(0, 'create_game', { p_name: 'a', p_settings: {}, p_lat: 200, p_lng: 1 })).rejects.toThrow(/map/) })
 })
 
@@ -125,15 +130,33 @@ describe('catching', () => {
     expect(v).toMatchObject({ status: 'ended', winner: 'runners', winners: [u[2]] })
     expect((await db.query('select count(*)::int n from app.players where lat is not null')).rows[0].n).toBe(0)
   })
-  it('confirm: no answer counts as yes after a minute, a no is respected', async () => {
+  it('confirm: silence never counts, a no is respected', async () => {
     const g = await game(4); await at(61)
     await call(0, 'claim_catch', { p_game: g, p_runner: u[1] })
     let r = await sync(1, g)
     await call(1, 'answer_catch', { p_game: g, p_claim: r.claim_on_me.id, p_yes: false })
     expect((await sync(0, g)).my_claim.status).toBe('denied')
     await expect(call(0, 'claim_catch', { p_game: g, p_runner: u[1] })).rejects.toThrow(/said no/)
-    await call(0, 'claim_catch', { p_game: g, p_runner: u[2] }); await at(122)
-    expect(seen(await sync(0, g), 2).role).toBe('hunter')
+    await call(0, 'claim_catch', { p_game: g, p_runner: u[2] }); await at(180)
+    let v = await sync(0, g); expect(seen(v, 2).role).toBe('runner'); expect(v.my_claim.status).toBe('pending')
+    await at(182); v = await sync(0, g); expect(seen(v, 2).role).toBe('runner'); expect(v.my_claim.status).toBe('expired')
+    expect((await sync(2, g)).claim_on_me).toBeNull(); await call(0, 'claim_catch', { p_game: g, p_runner: u[2] })
+  })
+  it('confirm: a runner can report it, and the hunter has to agree', async () => {
+    const g = await game(4); await at(61)
+    await expect(call(1, 'give_up', { p_game: g })).rejects.toThrow(/Choose the hunter/); await expect(call(1, 'give_up', { p_game: g, p_hunter: u[2] })).rejects.toThrow(/Choose the hunter/)
+    await call(1, 'give_up', { p_game: g, p_hunter: u[0] }); let v = await sync(0, g)
+    expect(seen(v, 1).role).toBe('runner'); expect(v.claim_on_me).toMatchObject({ by: 'P1', by_runner: true }); expect((await sync(1, g)).claim_on_me).toBeNull()
+    await call(1, 'answer_catch', { p_game: g, p_claim: v.claim_on_me.id, p_yes: true }); expect(seen(await sync(0, g), 1).role).toBe('runner') // not their own report
+    await call(0, 'answer_catch', { p_game: g, p_claim: v.claim_on_me.id, p_yes: false }); expect((await sync(1, g)).my_claim.status).toBe('denied')
+    await call(1, 'give_up', { p_game: g, p_hunter: u[0] }); v = await sync(0, g)
+    await call(0, 'answer_catch', { p_game: g, p_claim: v.claim_on_me.id, p_yes: true }); v = await sync(0, g)
+    expect(seen(v, 1).role).toBe('hunter'); expect(seen(v, 0).catches).toBe(1)
+  })
+  it('confirm: both reporting it is enough, in either order', async () => {
+    const g = await game(5); await at(61)
+    await call(1, 'give_up', { p_game: g, p_hunter: u[0] }); expect(seen(await call(0, 'claim_catch', { p_game: g, p_runner: u[1] }), 1).role).toBe('hunter')
+    await call(0, 'claim_catch', { p_game: g, p_runner: u[2] }); expect((await call(2, 'give_up', { p_game: g, p_hunter: u[0] })).me.role).toBe('hunter')
   })
   it('only the claimed runner can answer', async () => {
     const g = await game(4); await at(61); await call(0, 'claim_catch', { p_game: g, p_runner: u[1] })
@@ -185,7 +208,7 @@ describe('ending', () => {
     await at(60 + 1800); expect(await sync(0, g)).toMatchObject({ status: 'ended', winner: 'runners', winners: [u[1]] })
   })
   it('hunters win when everyone is caught', async () => {
-    const g = await game(3, { win: 'survivors' }); await at(61)
+    const g = await game(3, { win: 'survivors', catch_check: 'code' }); await at(61)
     await call(1, 'give_up', { p_game: g }); expect((await sync(0, g)).status).toBe('active')
     await call(2, 'give_up', { p_game: g }); expect((await sync(0, g))).toMatchObject({ status: 'ended', winner: 'hunters' })
   })
@@ -200,5 +223,45 @@ describe('ending', () => {
   it('deletes an account and keeps the game going for others', async () => {
     const g = await game(3, {}, false); await call(0, 'delete_account')
     expect((await sync(1, g)).host).toBe(u[1])
+  })
+})
+
+describe('drawn area', () => {
+  // an L: 400 m wide and tall, with the top right quarter missing
+  const L = [[0, 0], [400, 0], [400, 200], [200, 200], [200, 400], [0, 400]]
+  const deg = ([x, y]: number[]) => [C.lng + x / (111195 * Math.cos((C.lat * Math.PI) / 180)), C.lat + y / 111195]
+  const pos = (x: number, y: number) => { const [p_lng, p_lat] = deg([x, y]); return { p_lat, p_lng, p_acc: 5 } }
+  const area = L.map(deg)
+  it('makes the circle around it the first zone', async () => {
+    const v = await call(0, 'create_game', { p_name: 'a', p_settings: { area, radius_m: 9000 }, p_lat: 0, p_lng: 0 })
+    expect(v.settings.area).toHaveLength(6); expect(v.settings.radius_m).toBeGreaterThan(282); expect(v.settings.radius_m).toBeLessThan(286)
+    expect((v.lat - C.lat) * 111195).toBeCloseTo(200, 0)
+  })
+  it('counts the missing corner as outside, even inside the circle', async () => {
+    const g = await game(3, { area, outside: 'reveal', outside_grace_s: 10, ping_every_s: 600 })
+    await at(100); await sync(1, g, pos(100, 100)); await sync(2, g, pos(300, 300))
+    expect((await sync(1, g)).me.outside_since).toBeNull(); expect((await sync(2, g)).me.outside_since).not.toBeNull()
+    await sync(2, g, pos(203, 300)); expect((await sync(2, g)).me.outside_since).toBeNull() // within GPS accuracy of the edge
+  })
+  it('ends inside the drawn area, with room for the last circle', async () => {
+    for (const move_centre of [true, false]) for (let i = 0; i < 8; i++) {
+      const g = await game(3, { area, shrink: 'smooth', shrink_start_min: 0, shrink_end_min: 10, final_radius_m: 40, move_centre })
+      await at(T + 60 + 900); const z = (await sync(1, g)).zone, x = (z.lng - C.lng) * 111195 * Math.cos((C.lat * Math.PI) / 180), y = (z.lat - C.lat) * 111195
+      expect(z.r).toBeCloseTo(40); expect(Math.min(x, y)).toBeGreaterThan(39); expect(Math.min(Math.max(x, y), 400)).toBeLessThan(361)
+      expect(Math.min(x, y)).toBeLessThan(201 - 27)
+      await call(0, 'end_game', { p_game: g })
+    }
+  })
+  it('can be changed back to a circle', async () => {
+    const g = await game(2, { area }, false)
+    const v = await call(0, 'update_game', { p_game: g, p_name: 'x', p_settings: { ...base, radius_m: 300 }, p_lat: C.lat, p_lng: C.lng })
+    expect(v.settings.area).toBeUndefined(); expect(v.settings.radius_m).toBe(300)
+    await call(0, 'start_game', { p_game: g }); await at(100); await sync(1, g, north(250)); expect((await sync(1, g)).me.outside_since).toBeNull()
+  })
+  it('refuses nonsense, specks and countries', async () => {
+    const make = (a: unknown) => call(0, 'create_game', { p_name: 'a', p_settings: { area: a }, p_lat: 1, p_lng: 1 })
+    for (const bad of [[], [[1, 1], [2, 2]], [[1, 1], ['x', 2], [3, 3]], [1, 2, 3], [[1e300, 1], [2, 2], [3, 3]], Array(101).fill([1, 1])]) await expect(make(bad)).rejects.toThrow(/again/)
+    await expect(make([[0, 0], [10, 0], [10, 10]].map(deg))).rejects.toThrow(/too small/)
+    await expect(make([[30, 30], [35, 30], [35, 35]])).rejects.toThrow(/too big/)
   })
 })

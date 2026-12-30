@@ -34,4 +34,7 @@ Always sign with the same key, or phones will refuse the update.
 No Android tools? GitHub also builds the app after each change and leaves it, unsigned, on the `android-build` branch.
 Sign it with `zipalign` and `apksigner` from the Android SDK, then attach it to a new release as `last-runner.apk`.
 
+Raise `versionCode` and `versionName` in `android/app/build.gradle` for each release. After publishing it, put its version, address and
+SHA-256 in `public/app.json` and push: that is what makes the update button appear in everyone's app.
+
 Map: [OpenFreeMap](https://openfreemap.org), © OpenMapTiles, data from OpenStreetMap.

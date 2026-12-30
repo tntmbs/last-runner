@@ -14,6 +14,7 @@ import { Play } from './Play'
 import { Results } from './Results'
 import { Setup } from './Setup'
 import { Problem, useAction } from './ui'
+import { Update } from './Update'
 
 const path = () => (location.hash.startsWith('#/') ? location.hash.slice(2) : '').split('/')
 const go = (p: string) => { location.hash = `#/${p}` }
@@ -57,6 +58,7 @@ function Home({ nickname }: { nickname: string }) {
   useEffect(() => { void run(async () => setGames(await call<GameSummary[]>('my_games'))) }, [])
   return <main class="page home">
     <header class="bar"><span class="logo"><Ring />Last Runner</span><button class="text" onClick={() => go('account')}>{nickname || 'Account'}</button></header>
+    <Update />
     <button class="main big" onClick={() => go('new')}>Create a game</button>
     <form class="join" onSubmit={(e) => { e.preventDefault(); if (code.length === 5) go(`join/${code}`) }}>
       <label>Join with a code<input class="code" maxLength={5} autocapitalize="characters" autocomplete="off" spellcheck={false} placeholder="ABCDE" value={code} onInput={(e) => setCode(e.currentTarget.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))} /></label>
