@@ -16,5 +16,5 @@
 - [x] 2. `dev/server.mjs`: local login and database for development
 - [x] 3. `src/`: login, home, settings with map, lobby with QR, game map, results
 - [x] 4. Play a full game with several simulated phones in a real browser
-- [ ] 5. Android project, signed APK, run on emulator
-- [ ] 6. Load schema into Supabase, push, publish on Pages, check live
+- [x] 5. Android project, signed APK, run on emulator
+- [x] 6. Load schema into Supabase, push, publish on Pages, check live
